@@ -34,6 +34,61 @@ export default {
   },
 };
 
+// A per-request object serializes dispatch attempts across Worker isolates.
+export class RequestDispatch {
+  constructor(state) {
+    this.storage = state.storage;
+  }
+
+  async fetch(request) {
+    if (request.method === "GET") {
+      return new Response(null, { status: await this.storage.get("reserved") ? 204 : 404 });
+    }
+    if (request.method === "DELETE") {
+      await this.storage.deleteAll();
+      return new Response(null, { status: 204 });
+    }
+    const acquired = await this.storage.transaction(async (storage) => {
+      if (await storage.get("reserved")) return false;
+      await storage.put("reserved", true);
+      await storage.setAlarm(Date.now() + 48 * 60 * 60 * 1000);
+      return true;
+    });
+    return new Response(null, { status: acquired ? 201 : 409 });
+  }
+
+  async alarm() {
+    await this.storage.deleteAll();
+  }
+}
+
+function dispatchRecord(env, requestId) {
+  return env.REQUEST_DISPATCH.get(env.REQUEST_DISPATCH.idFromName(requestId));
+}
+
+async function requestAccess(request, env, requestId) {
+  if (!isAllowedPagesOrigin(request, env) || !await hasOwnerSession(request, env)) {
+    return jsonResponse({ ok: false, error: "unauthorized" }, 401, request, env);
+  }
+  if (!/^[a-f0-9]{32}$/.test(requestId)) {
+    return jsonResponse({ ok: false, error: "invalid_request" }, 400, request, env);
+  }
+  const record = await dispatchRecord(env, requestId).fetch("https://dispatch.internal/");
+  if (record.status === 404) return jsonResponse({ ok: false, error: "not_found" }, 404, request, env);
+  if (!record.ok) throw new Error("dispatch_record_unavailable");
+  return requestAccessResponse(request, env, requestId, 200);
+}
+
+async function requestAccessResponse(request, env, requestId, status) {
+  return jsonResponse({
+    ok: true,
+    request_id: requestId,
+    status_token: await createStatusReadToken(requestId, env),
+    cancel_token: await createRequestCancelToken(requestId, env),
+    actions_url: OWNER_ACTIONS_URL,
+  }, status, request, env);
+}
+
 export async function handleRequest(request, env) {
   const url = new URL(request.url);
 
@@ -57,7 +112,11 @@ export async function handleRequest(request, env) {
     return preflight(request, env);
   }
 
-  if (url.pathname.startsWith("/api/cancel/") && request.method === "OPTIONS") {
+  if (url.pathname.startsWith("/api/request/") && request.method === "GET") {
+    return requestAccess(request, env, url.pathname.slice("/api/request/".length));
+  }
+
+  if ((url.pathname.startsWith("/api/request/") || url.pathname.startsWith("/api/cancel/")) && request.method === "OPTIONS") {
     return preflight(request, env);
   }
 
@@ -251,6 +310,10 @@ async function dispatchWorkflow(request, env) {
   if (typeof requestId !== "string" || !/^[a-f0-9]{32}$/.test(requestId)) {
     return jsonResponse({ ok: false, error: "invalid_request" }, 400, request, env);
   }
+  const language = body.output_language ?? "en";
+  if (!["en", "zh", "fr", "de", "it", "ja", "ko", "pt", "ru", "es"].includes(language)) {
+    return jsonResponse({ ok: false, error: "invalid_request" }, 400, request, env);
+  }
   const mode = body.mode ?? "auto";
   if (!["auto", "single", "chunked"].includes(mode)) {
     return jsonResponse({ ok: false, error: "invalid_request" }, 400, request, env);
@@ -271,9 +334,15 @@ async function dispatchWorkflow(request, env) {
     return jsonResponse({ ok: false, error: "invalid_request" }, 400, request, env);
   }
 
+  const record = dispatchRecord(env, requestId);
+  const existing = await record.fetch("https://dispatch.internal/");
+  if (existing.ok) return requestAccessResponse(request, env, requestId, 202);
+  if (existing.status !== 404) throw new Error("dispatch_record_unavailable");
   const installationToken = await createInstallationToken(env);
   const progressToken = await createProgressToken(requestId, env);
-  const cancelToken = await createRequestCancelToken(requestId, env);
+  const reservation = await record.fetch("https://dispatch.internal/", { method: "POST" });
+  if (reservation.status === 409) return requestAccessResponse(request, env, requestId, 202);
+  if (reservation.status !== 201) throw new Error("dispatch_reservation_unavailable");
   const repo = `${env.REPOSITORY_OWNER}/${env.REPOSITORY_NAME}`;
   const dispatchResponse = await fetch(`${GITHUB_API}/repos/${repo}/actions/workflows/${encodeURIComponent(env.WORKFLOW_FILE)}/dispatches`, {
     method: "POST",
@@ -285,23 +354,21 @@ async function dispatchWorkflow(request, env) {
         request_id: requestId,
         status_token: progressToken,
         summary_mode: mode,
+        output_language: language,
         summary_formats: formats.join(","),
         prompt_overrides: JSON.stringify(promptOverrides),
       },
     }),
   });
   if (dispatchResponse.status !== 204) {
+    // Definitive validation and authorization errors mean no run was created.
+    if ([400, 401, 403, 404, 422, 429].includes(dispatchResponse.status)) {
+      await record.fetch("https://dispatch.internal/", { method: "DELETE" });
+    }
     return jsonResponse({ ok: false, error: "workflow_dispatch_failed" }, 502, request, env);
   }
 
-  const statusReadToken = await createStatusReadToken(requestId, env);
-  return jsonResponse({
-    ok: true,
-    request_id: requestId,
-    status_token: statusReadToken,
-    cancel_token: cancelToken,
-    actions_url: OWNER_ACTIONS_URL,
-  }, 202, request, env);
+  return requestAccessResponse(request, env, requestId, 202);
 }
 
 async function cancelWorkflow(request, env, requestId) {
@@ -426,7 +493,7 @@ async function getStatus(request, env, requestId = "") {
   const token = await createInstallationToken(env, { actions: "read", statuses: "read" });
   const run = await findRun(requestId, token, env);
   if (!run) {
-    return jsonResponse({ ok: true, request_id: requestId, state: "queued", message: "Request accepted; waiting for GitHub Actions." }, 200, request, env);
+    return jsonResponse({ ok: true, request_id: requestId, state: "queued", message: "Waiting for GitHub Actions to show this request. If it stays here, check private Actions." }, 200, request, env);
   }
   const statusUrl = `${GITHUB_API}/repos/${env.REPOSITORY_OWNER}/${env.REPOSITORY_NAME}/commits/${encodeURIComponent(run.head_sha)}/statuses?per_page=100`;
   const response = await fetch(statusUrl, { headers: githubHeaders(token) });
@@ -471,7 +538,7 @@ async function getStatus(request, env, requestId = "") {
     state,
     message,
     events,
-    actions_url: OWNER_ACTIONS_URL,
+    actions_url: `https://github.com/${env.REPOSITORY_OWNER}/${env.REPOSITORY_NAME}/actions/runs/${run.id}`,
     updated_at: latest?.updated_at || run.updated_at || run.created_at,
   }, 200, request, env);
 }

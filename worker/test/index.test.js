@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createPrivateKey, webcrypto } from "node:crypto";
-import { canonicalizeYouTubeUrl, createSessionToken, handleRequest } from "../src/index.js";
+import { canonicalizeYouTubeUrl, createSessionToken, handleRequest, RequestDispatch } from "../src/index.js";
 
 if (!globalThis.crypto) globalThis.crypto = webcrypto;
 
@@ -264,6 +264,7 @@ test("owner dispatch rejects unsupported modes, formats, and prompt overrides", 
   const session = await createSessionToken("leweex95", "74991597", env);
   for (const body of [
     { youtube_url: "https://youtu.be/jNQXAC9IVRw", request_id: "0123456789abcdef0123456789abcdef", mode: "untrusted" },
+    { youtube_url: "https://youtu.be/jNQXAC9IVRw", request_id: "0123456789abcdef0123456789abcdef", output_language: "hu" },
     { youtube_url: "https://youtu.be/jNQXAC9IVRw", request_id: "0123456789abcdef0123456789abcdef", formats: ["detailed"] },
     { youtube_url: "https://youtu.be/jNQXAC9IVRw", request_id: "0123456789abcdef0123456789abcdef", prompt_overrides: { concise: "missing placeholders" } },
   ]) {
@@ -289,9 +290,22 @@ test("owner dispatch uses a short-lived session and a narrowly scoped installati
   const pkcs8 = Buffer.from(await crypto.subtle.exportKey("pkcs8", generated.privateKey));
   const der = createPrivateKey({ key: pkcs8, format: "der", type: "pkcs8" })
     .export({ format: "pem", type: "pkcs1" });
+  const records = new Map();
+  const storage = {
+    get: (key) => records.get(key),
+    put: (key, value) => records.set(key, value),
+    setAlarm: () => {},
+    deleteAll: () => records.clear(),
+    transaction: (callback) => callback(storage),
+  };
+  const dispatchRecord = new RequestDispatch({ storage });
   const env = {
     ...baseEnv,
     GITHUB_APP_PRIVATE_KEY: der.toString(),
+    REQUEST_DISPATCH: {
+      idFromName: (id) => id,
+      get: () => ({ fetch: (url, init) => dispatchRecord.fetch(new Request(url, init)) }),
+    },
   };
   const session = await createSessionToken("leweex95", "74991597", env);
   const calls = [];
@@ -346,10 +360,12 @@ test("owner dispatch uses a short-lived session and a narrowly scoped installati
         youtube_url: "https://youtu.be/jNQXAC9IVRw?si=private-tracker",
         request_id: "0123456789abcdef0123456789abcdef",
         mode: "chunked",
+        output_language: "es",
         formats: ["concise", "detailed"],
         prompt_overrides: { concise: "Summary in {output_language}: {transcript}" },
       }),
     });
+    const retry = request.clone();
     const response = await handleRequest(request, env);
     assert.equal(response.status, 202);
     const result = await response.json();
@@ -373,6 +389,7 @@ test("owner dispatch uses a short-lived session and a narrowly scoped installati
     assert.equal(dispatch.inputs.request_id, "0123456789abcdef0123456789abcdef");
     assert.match(dispatch.inputs.status_token, /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
     assert.equal(dispatch.inputs.summary_mode, "chunked");
+    assert.equal(dispatch.inputs.output_language, "es");
     assert.equal(dispatch.inputs.summary_formats, "concise,detailed");
     assert.deepEqual(JSON.parse(dispatch.inputs.prompt_overrides), {
       concise: "Summary in {output_language}: {transcript}",
@@ -438,6 +455,16 @@ test("owner dispatch uses a short-lived session and a narrowly scoped installati
     assert.equal(status.status, 200);
     assert.equal(statusResult.state, "running");
     assert.equal(statusResult.message, "Summary generated");
+    const recovered = await handleRequest(new Request(
+      `https://bridge.workers.dev/api/request/${result.request_id}`,
+      { headers: { Origin: env.PAGES_ORIGIN, Authorization: `Bearer ${session.token}` } },
+    ), env);
+    assert.equal(recovered.status, 200);
+    assert.equal((await recovered.json()).request_id, result.request_id);
+    const replay = await handleRequest(retry, env);
+    assert.equal(replay.status, 202);
+    assert.equal(calls.filter(({ url }) => url.endsWith("/dispatches")).length, 1);
+
     assert.deepEqual(statusResult.events.map((event) => event.message), ["Summary generated"]);
 
     runRecord.status = "completed";

@@ -18,3 +18,11 @@ WORKFLOW_REF = "main"
 GITHUB_APP_ID = "5802997"
 GITHUB_APP_CLIENT_ID = "Iv23libhLaKXtwCihXPL"
 GITHUB_APP_INSTALLATION_ID = "182995971"
+
+[[durable_objects.bindings]]
+name = "REQUEST_DISPATCH"
+class_name = "RequestDispatch"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RequestDispatch"]

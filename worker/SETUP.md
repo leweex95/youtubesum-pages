@@ -84,3 +84,9 @@ Keep `SUBMISSIONS_ENABLED` false until all end-to-end steps above pass. The priv
 - Progress is limited to fixed milestone descriptions stored as private-repository commit statuses. No user URL, prompt text, transcript, summary, email address, or log content is included in those statuses.
 - The Worker has no endpoint for logs, artifacts, transcripts, summaries, SMTP configuration, or runner details.
 - Keep the public repository's workflows limited to Pages deployment from trusted `main`; do not add pull-request jobs that receive Cloudflare deployment secrets.
+
+## Rollout and request recovery
+
+Deploy the Worker before publishing the frontend that uses output-language selection and request recovery. Wrangler applies the `RequestDispatch` Durable Object migration. The object reserves each request ID for up to 48 hours and stores no submitted URL or prompt. On an ambiguous dispatch failure, the reservation prevents a repeat dispatch while the original request is checked in private Actions. The browser remembers only the most recent opaque request ID and expiration. After owner sign-in it exchanges that reference for fresh tracking and cancellation tokens.
+
+For an end-to-end rollout check, use a short captioned video in the current runner configuration. Confirm queued and running milestones, completion, and a playable emailed MP3. Verify that refreshing and signing in restores tracking. Use a separate queued request to verify cancellation.
