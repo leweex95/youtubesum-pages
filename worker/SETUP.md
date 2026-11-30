@@ -20,7 +20,7 @@ npx wrangler@4 login
 npx wrangler@4 deploy
 ```
 
-Copy the resulting `workers.dev` URL. The placeholder App identifiers intentionally leave sign-in and dispatch unavailable.
+Copy the resulting `workers.dev` URL. For a new installation, configure the App identifiers and secrets in the steps below before testing sign-in or dispatch.
 
 ## 2. Create the GitHub App
 
@@ -57,7 +57,7 @@ Paste the GitHub App Client Secret, the full PEM private key, and the generated 
 npx wrangler@4 deploy
 ```
 
-The Worker URL is public configuration, not a secret. It may be added to `BRIDGE_URL` for owner sign-in verification while `SUBMISSIONS_ENABLED` remains `false`. Run the site and Worker tests and review the public Pages diff before pushing. The Pages deployment workflow publishes `index.html`, `how-it-works.html`, `styles.css`, and `app.js`; it does not publish Worker source or setup notes as site assets.
+The Worker URL is public configuration, not a secret. It may be added to `BRIDGE_URL` for owner sign-in verification while `SUBMISSIONS_ENABLED` remains `false`. Run the site and Worker tests and review the public Pages diff before pushing. The Pages deployment workflow publishes `index.html`, `how-it-works.html`, `styles.css`, `theme.css`, `app.js`, and `theme.js`; it does not publish Worker source or setup notes as site assets.
 
 Also narrow the `connect-src` entry in the Content-Security-Policy meta tag in `index.html` from `https://*.workers.dev` to the exact Worker origin.
 
