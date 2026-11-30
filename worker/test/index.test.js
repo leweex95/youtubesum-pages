@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createPrivateKey, webcrypto } from "node:crypto";
-import { canonicalizeYouTubeUrl, createSessionToken, handleRequest, RequestDispatch } from "../src/index.js";
+import { canonicalizeYouTubeUrl, captionAvailability, createSessionToken, handleRequest, RequestDispatch } from "../src/index.js";
 
 if (!globalThis.crypto) globalThis.crypto = webcrypto;
 
@@ -361,6 +361,8 @@ test("owner dispatch uses a short-lived session and a narrowly scoped installati
         request_id: "0123456789abcdef0123456789abcdef",
         mode: "chunked",
         output_language: "es",
+        tts_engine: "edge",
+        stt_engine: "local-tiny",
         formats: ["concise", "detailed"],
         prompt_overrides: { concise: "Summary in {output_language}: {transcript}" },
       }),
@@ -390,6 +392,7 @@ test("owner dispatch uses a short-lived session and a narrowly scoped installati
     assert.match(dispatch.inputs.status_token, /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
     assert.equal(dispatch.inputs.summary_mode, "chunked");
     assert.equal(dispatch.inputs.output_language, "es");
+    assert.equal(dispatch.inputs.speech_engines, "edge:local-tiny");
     assert.equal(dispatch.inputs.summary_formats, "concise,detailed");
     assert.deepEqual(JSON.parse(dispatch.inputs.prompt_overrides), {
       concise: "Summary in {output_language}: {transcript}",
@@ -495,6 +498,47 @@ test("owner dispatch uses a short-lived session and a narrowly scoped installati
       { actions: "read", statuses: "read" },
       { contents: "read" },
     ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("caption probe distinguishes tracks, a playable video without tracks, and unknown", () => {
+  const videoId = "jNQXAC9IVRw";
+  const player = {
+    videoDetails: { videoId, title: 'A quoted "brace }" title' },
+    playabilityStatus: { status: "OK" },
+    streamingData: { formats: [{}] },
+  };
+  const page = (data) => `<script>var ytInitialPlayerResponse = ${JSON.stringify(data)};</script>`;
+  assert.equal(captionAvailability(page({
+    ...player, captions: { playerCaptionsTracklistRenderer: { captionTracks: [{ baseUrl: "https://youtube.com/captions" }] } },
+  }), videoId), "available");
+  assert.equal(captionAvailability(page(player), videoId), "unavailable");
+  assert.equal(captionAvailability(page({ ...player, streamingData: undefined }), videoId), "unknown");
+  assert.equal(captionAvailability(page({ ...player, playabilityStatus: { status: "LOGIN_REQUIRED" } }), videoId), "unknown");
+  assert.equal(captionAvailability(page(player), "dQw4w9WgXcQ"), "unknown");
+  assert.equal(captionAvailability("<p>Consent required</p>", videoId), "unknown");
+});
+
+test("caption lookup requires an owner session and only returns availability", async () => {
+  const session = await createSessionToken("leweex95", "74991597", baseEnv);
+  const videoId = "jNQXAC9IVRw";
+  const request = (token, video_id) => new Request("https://bridge.workers.dev/api/captions", {
+    method: "POST",
+    headers: { Origin: baseEnv.PAGES_ORIGIN, Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ video_id }),
+  });
+  assert.equal((await handleRequest(request("invalid", videoId), baseEnv)).status, 401);
+  assert.equal((await handleRequest(request(session.token, "http://example.test/"), baseEnv)).status, 400);
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    assert.equal(url, `https://www.youtube.com/watch?v=${videoId}&hl=en`);
+    return new Response("Consent required");
+  };
+  try {
+    const response = await handleRequest(request(session.token, videoId), baseEnv);
+    assert.deepEqual(await response.json(), { ok: true, availability: "unknown" });
   } finally {
     globalThis.fetch = originalFetch;
   }

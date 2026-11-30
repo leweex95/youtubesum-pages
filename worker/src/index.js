@@ -104,6 +104,11 @@ export async function handleRequest(request, env) {
     return finishOAuth(request, env);
   }
 
+  if (url.pathname === "/api/captions") {
+    if (request.method === "OPTIONS") return preflight(request, env);
+    if (request.method === "POST") return checkCaptions(request, env);
+  }
+
   if (url.pathname === "/api/dispatch" && request.method === "OPTIONS") {
     return preflight(request, env);
   }
@@ -279,6 +284,66 @@ async function finishOAuth(request, env) {
   return popupResponse({ ok: true, token: session.token, expiresAt: session.expiresAt }, env, clearStateCookie);
 }
 
+// YouTube's public watch page can omit player data when consent or sign-in is
+// required. Treat that as unknown so it cannot hide the fallback control.
+export function captionAvailability(html, videoId) {
+  const match = /\bytInitialPlayerResponse\s*=\s*(?=\{)/.exec(html);
+  if (!match) return "unknown";
+  const start = match.index + match[0].length;
+  let depth = 0;
+  let quoted = false;
+  let escaped = false;
+  for (let index = start; index < html.length; index++) {
+    const character = html[index];
+    if (quoted) {
+      if (escaped) escaped = false;
+      else if (character === "\u005c") escaped = true;
+      else if (character === '"') quoted = false;
+    } else if (character === '"') {
+      quoted = true;
+    } else if (character === "{") {
+      depth++;
+    } else if (character === "}" && --depth === 0) {
+      try {
+        const player = JSON.parse(html.slice(start, index + 1));
+        if (player.videoDetails?.videoId !== videoId || player.playabilityStatus?.status !== "OK") return "unknown";
+        const tracks = player.captions?.playerCaptionsTracklistRenderer?.captionTracks;
+        if (Array.isArray(tracks) && tracks.some((track) => typeof track?.baseUrl === "string" && track.baseUrl)) return "available";
+        if (!player.streamingData?.formats?.length && !player.streamingData?.adaptiveFormats?.length) return "unknown";
+        return player.captions && !Array.isArray(tracks) ? "unknown" : "unavailable";
+      } catch {
+        return "unknown";
+      }
+    }
+  }
+  return "unknown";
+}
+
+async function checkCaptions(request, env) {
+  if (!isAllowedPagesOrigin(request, env) || !await hasOwnerSession(request, env)) {
+    return jsonResponse({ ok: false, error: "unauthorized" }, 401, request, env);
+  }
+  const body = await readJsonLimited(request).catch(() => null);
+  const videoId = body?.video_id;
+  if (typeof videoId !== "string" || !/^[A-Za-z0-9_-]{11}$/.test(videoId)) {
+    return jsonResponse({ ok: false, error: "invalid_request" }, 400, request, env);
+  }
+  let availability = "unknown";
+  try {
+    const url = new URL("https://www.youtube.com/watch");
+    url.searchParams.set("v", videoId);
+    url.searchParams.set("hl", "en");
+    const upstream = await fetch(url.href, {
+      redirect: "error", signal: AbortSignal.timeout(5000),
+      headers: { "Accept": "text/html", "Accept-Language": "en-US,en;q=0.8" },
+    });
+    if (upstream.ok) availability = captionAvailability(await upstream.text(), videoId);
+  } catch {
+    // The Windows runner still checks captions before considering transcription.
+  }
+  return jsonResponse({ ok: true, availability }, 200, request, env);
+}
+
 async function dispatchWorkflow(request, env) {
   const origin = request.headers.get("Origin") || "";
   if (origin !== env.PAGES_ORIGIN) return jsonResponse({ ok: false, error: "origin_not_allowed" }, 403, request, env);
@@ -314,6 +379,15 @@ async function dispatchWorkflow(request, env) {
   if (!["en", "zh", "fr", "de", "it", "ja", "ko", "pt", "ru", "es"].includes(language)) {
     return jsonResponse({ ok: false, error: "invalid_request" }, 400, request, env);
   }
+  const tts = body.tts_engine;
+  const stt = body.stt_engine;
+  if ((tts !== undefined && !["qwen-kaggle", "edge"].includes(tts)) ||
+      (stt !== undefined && !["disabled", "local-small", "local-tiny"].includes(stt))) {
+    return jsonResponse({ ok: false, error: "invalid_request" }, 400, request, env);
+  }
+  const speechEngines = tts !== undefined || stt !== undefined
+    ? { speech_engines: `${tts ?? "qwen-kaggle"}:${stt ?? "disabled"}` }
+    : {};
   const mode = body.mode ?? "auto";
   if (!["auto", "single", "chunked"].includes(mode)) {
     return jsonResponse({ ok: false, error: "invalid_request" }, 400, request, env);
@@ -355,6 +429,7 @@ async function dispatchWorkflow(request, env) {
         status_token: progressToken,
         summary_mode: mode,
         output_language: language,
+        ...speechEngines,
         summary_formats: formats.join(","),
         prompt_overrides: JSON.stringify(promptOverrides),
       },

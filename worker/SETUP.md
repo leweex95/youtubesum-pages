@@ -87,6 +87,10 @@ Keep `SUBMISSIONS_ENABLED` false until all end-to-end steps above pass. The priv
 
 ## Rollout and request recovery
 
-Deploy the Worker before publishing the frontend that uses output-language selection and request recovery. Wrangler applies the `RequestDispatch` Durable Object migration. The object reserves each request ID for up to 48 hours and stores no submitted URL or prompt. On an ambiguous dispatch failure, the reservation prevents a repeat dispatch while the original request is checked in private Actions. The browser remembers only the most recent opaque request ID and expiration. After owner sign-in it exchanges that reference for fresh tracking and cancellation tokens.
+Deploy the Worker before publishing the frontend that uses output-language selection, request recovery, and speech engine selection. Older frontend versions can keep submitting requests while the new Worker is deployed. Publish the matching private workflow and frontend together from `youtubesum`.
+
+When the owner enters a valid video link, the front end sends the video ID to the Worker. The Worker checks YouTube's public player metadata and returns only caption availability. A consent page, network error, or incomplete response produces an unknown result. The Windows runner always checks for eligible captions before starting Whisper.
+
+Wrangler applies the `RequestDispatch` Durable Object migration. The object reserves each request ID for up to 48 hours and stores no submitted URL or prompt. On an ambiguous dispatch failure, the reservation prevents a repeat dispatch while the original request is checked in private Actions. The browser remembers only the most recent opaque request ID and expiration. After owner sign-in it exchanges that reference for fresh tracking and cancellation tokens.
 
 For an end-to-end rollout check, use a short captioned video in the current runner configuration. Confirm queued and running milestones, completion, and a playable emailed MP3. Verify that refreshing and signing in restores tracking. Use a separate queued request to verify cancellation.
