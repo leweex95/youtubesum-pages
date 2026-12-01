@@ -29,8 +29,8 @@ const PROGRESS_STATES = Object.freeze({
   email_sent: ["pending", "Email sent (SMTP accepted)"],
   email_failed: ["failure", "Email delivery failed"],
   failed: ["failure", "Processing failed"],
-  caption_download_failed: ["failure", "Caption download failed. Choose a Whisper fallback on the form and try again."],
-  captions_missing: ["failure", "No usable captions. Choose a Whisper fallback on the form and try again."],
+  caption_download_failed: ["failure", "Caption download failed. Choose a Whisper engine under Speech to text and try again."],
+  captions_missing: ["failure", "No usable captions. Choose a Whisper engine under Speech to text and try again."],
   transcription_failed: ["failure", "Whisper couldn’t transcribe the audio. Open Actions for details."],
 });
 
