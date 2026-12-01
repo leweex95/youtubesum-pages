@@ -28,7 +28,13 @@ test("request bridge is configured and owner submissions are enabled after end-t
 
 test("walkthrough explains the data boundary and practical limits", async () => {
   const html = await read("how-it-works.html");
-  assert.match(html, /A server checks and tracks the request/);
+  assert.match(html, /Architecture and handoffs/);
+  assert.match(html, /Cloudflare Worker bridge/);
+  assert.match(html, /GITHUB ACTIONS SELF-HOSTED RUNNER/);
+  assert.match(html, /TextGenHub → ChatGPT/);
+  assert.match(html, /chunked: chunk summaries/);
+  assert.match(html, /nvidia-t4-x2/);
+  assert.match(html, /Prompt editing/);
   assert.match(html, /the Pages host does not receive it/);
   assert.match(html, /does not display transcripts, summaries, or job logs/);
   assert.match(html, /regular code with explicit tests/);
