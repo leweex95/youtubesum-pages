@@ -378,3 +378,18 @@ footer a { font-size: 12px; }
   .dashboard .request-row button { width: 100%; }
   .dashboard .progress-actions { margin-inline-start: 0; }
 }
+
+#prompt-choice { margin-bottom: 8px; }
+#prompt-list textarea {
+  width: 100%;
+  max-height: 28dvh;
+  min-height: 90px;
+  resize: vertical;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--panel-raised);
+  color: var(--text);
+  font: 12px/1.5 var(--mono);
+}
+#prompt-hint { margin: 6px 0 0; }

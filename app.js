@@ -25,6 +25,8 @@
   const formats = document.getElementById("summary-formats");
   const promptEditor = document.getElementById("prompt-editor");
   const promptList = document.getElementById("prompt-list");
+  const promptChoice = document.getElementById("prompt-choice");
+  const promptHint = document.getElementById("prompt-hint");
   const promptStatus = document.getElementById("prompt-status");
   const promptRecovery = document.getElementById("prompt-recovery");
   const retryPrompts = document.getElementById("retry-prompts");
@@ -104,7 +106,7 @@
     sttSelect.disabled = speechControlsLocked || captionState === "available";
     sttControl.tabIndex = sttSelect.disabled ? 0 : -1;
     sttTooltip.textContent = captionState === "available"
-      ? "This video has YouTube captions. The runner will use them for the transcript."
+      ? "This video has YouTube captions. A selected Whisper fallback only runs if the runner can’t use them."
       : speechControlsLocked
         ? "Sign in and enter a YouTube video link to choose a fallback."
         : "Whisper runs only when the Windows runner finds no eligible captions.";
@@ -203,6 +205,9 @@
     promptRecovery.hidden = true;
     dispatchRecovery.hidden = true;
     promptList.replaceChildren();
+    promptChoice.replaceChildren();
+    promptChoice.hidden = true;
+    promptHint.hidden = true;
     promptEditor.hidden = true;
     promptEditor.open = false;
     if (settingsDialog.open) settingsDialog.close();
@@ -314,6 +319,12 @@
     for (const textarea of promptList.querySelectorAll("textarea")) textarea.disabled = disabled || !sessionToken;
   }
 
+  function showSelectedPrompt() {
+    for (const textarea of promptList.querySelectorAll("textarea[data-preset]")) {
+      textarea.hidden = textarea.dataset.preset !== promptChoice.value;
+    }
+  }
+
   async function loadPromptTemplates() {
     if (!bridgeOrigin || !sessionToken) return;
     const sessionAtRequest = sessionToken;
@@ -341,24 +352,33 @@
           !Object.values(result.prompts).some((template) => typeof template === "string" && template.trim())) {
         throw new Error("prompt_catalog_unavailable");
       }
+      const labels = {
+        concise: "Concise", detailed: "Detailed", key_takeaways: "Key takeaways",
+        critical: "Critical analysis", "system:chunk_summary.md": "Chunk summary",
+        "system:chunk_reduction.md": "Chunk reduction",
+        "system:final_synthesis.md": "Final synthesis",
+      };
       promptList.replaceChildren();
-      for (const [name, template] of Object.entries(result.prompts)) {
-        if (typeof template !== "string") continue;
-        const details = document.createElement("details");
-        details.className = "prompt-item";
-        const summary = document.createElement("summary");
-        summary.textContent = `${name.replaceAll("_", " ")} prompt`;
-        const label = document.createElement("label");
+      promptChoice.replaceChildren();
+      for (const [name, title] of Object.entries(labels)) {
+        const template = result.prompts[name];
+        if (typeof template !== "string" || !template.trim()) continue;
+        const option = document.createElement("option");
+        option.value = name;
+        option.textContent = title;
+        promptChoice.append(option);
         const textarea = document.createElement("textarea");
         textarea.dataset.preset = name;
         textarea.dataset.original = template;
-        textarea.rows = 9;
+        textarea.setAttribute("aria-label", `${title} prompt`);
+        textarea.rows = 7;
         textarea.value = template;
         textarea.disabled = busy || trackingJob || !sessionToken;
-        label.append(document.createTextNode("Edit for this request"), textarea);
-        details.append(summary, label);
-        promptList.append(details);
+        promptList.append(textarea);
       }
+      showSelectedPrompt();
+      promptChoice.hidden = false;
+      promptHint.hidden = false;
       promptStatus.textContent = "";
     } catch {
       if (sessionToken !== sessionAtRequest) return;
@@ -483,7 +503,7 @@
     }
   }
 
-  function submissionOptions(youtubeUrl) {
+  function submissionOptions() {
     const selectedFormats = Array.from(formats.querySelectorAll('input[name="format"]:checked')).map((item) => item.value);
     if (!selectedFormats.includes("concise")) throw new Error("Keep Concise selected because MP3 narration uses that format.");
     const promptOverrides = {};
@@ -497,7 +517,7 @@
     return {
       mode: modeSelect.value, output_language: languageSelect.value || "en",
       tts_engine: ttsSelect.value || "qwen-kaggle",
-      stt_engine: captionState === "available" && captionUrl === youtubeUrl ? "disabled" : sttSelect.value || "disabled",
+      stt_engine: sttSelect.value || "disabled",
       formats: selectedFormats, prompt_overrides: promptOverrides,
     };
   }
@@ -579,7 +599,7 @@
     let options;
     try {
       youtubeUrl = normalizeVideoUrl(input.value.trim());
-      options = submissionOptions(youtubeUrl);
+      options = submissionOptions();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Enter a valid YouTube video URL.", "error");
       input.focus();
@@ -658,6 +678,7 @@
   promptEditor.addEventListener("toggle", () => {
     if (promptEditor.open && !promptList.children.length && ensureSession()) void loadPromptTemplates();
   });
+  promptChoice.addEventListener("change", showSelectedPrompt);
   retryPrompts.addEventListener("click", () => {
     if (ensureSession()) void loadPromptTemplates();
   });
