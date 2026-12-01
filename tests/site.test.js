@@ -12,7 +12,8 @@ test("request page links to the public walkthrough and starts disabled", async (
   assert.match(html, /id="submit-request"[^>]*disabled/);
   assert.doesNotMatch(html, /id="summary-mode"/);
   assert.match(html, /id="stt-engine"/);
-  assert.match(html, /id="prompt-editor"/);
+  assert.doesNotMatch(html, /id="prompt-editor"/);
+  assert.match(html, /The emailed MP3 narrates the Concise summary; other selected formats are included as text\./);
   assert.match(html, /id="progress-panel"/);
   assert.match(html, /id="cancel-request"[^>]*hidden>Cancel request/);
 });
@@ -35,6 +36,8 @@ test("walkthrough explains the data boundary and practical limits", async () => 
   assert.match(html, /chunked: chunk summaries/);
   assert.match(html, /nvidia-t4-x2/);
   assert.match(html, /Prompt editing/);
+  assert.match(html, /Inspect or change the prompts/);
+  assert.match(html, /prompts\/chunk_summary\.md/);
   assert.match(html, /the Pages host does not receive it/);
   assert.match(html, /does not display transcripts, summaries, or job logs/);
   assert.match(html, /regular code with explicit tests/);
