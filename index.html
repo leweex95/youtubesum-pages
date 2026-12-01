@@ -24,7 +24,7 @@
             <a href="how-it-works.html">How it works</a>
             <a class="github-link" href="https://github.com/leweex95/youtubesum-pages" target="_blank" rel="noreferrer">Public site code <span aria-hidden="true">↗</span></a>
           </nav>
-          <span class="site-updated"><span class="site-updated-label">LAST REFRESH</span><time id="site-refreshed" datetime="2026-12-01T00:01:58Z">Dec 1, 2026 at 00:01 UTC</time></span>
+          <span class="site-updated"><span class="site-updated-label">LAST REFRESH</span><time id="site-refreshed" datetime="2026-12-01T00:05:17Z">Dec 1, 2026 at 00:05 UTC</time></span>
           <label class="theme-picker"><span class="sr-only">Color theme</span><select id="theme-select" aria-label="Color theme"><option value="night">Night</option><option value="sage">Sage</option><option value="paper">Paper</option></select></label>
         </div>
       </header>
@@ -102,11 +102,19 @@
               <section id="prompt-editor" class="prompt-editor" aria-label="Prompt templates" hidden>
                 <h3>Prompt templates <span>Optional · applies to this request only</span></h3>
                 <p>Open a summary or chunking prompt to inspect or edit it. Edits apply to this request only; keep the required placeholders <code>{transcript}</code> and <code>{output_language}</code>.</p>
+                <p id="prompt-status" role="status"></p>
+                <div id="prompt-recovery" hidden>
+                  <button id="retry-prompts" class="secondary-button" type="button">Retry previews</button>
+                  <a href="https://github.com/leweex95/youtubesum/tree/main/prompts" target="_blank" rel="noopener noreferrer">Open prompts in private GitHub repository</a>
+                </div>
                 <div id="prompt-list"></div>
               </section>
             </div>
           </form>
           <p id="setup-note" class="setup-note" role="status" aria-live="polite">Sign in with the owner’s GitHub account to submit. Requests run on the private Windows runner; email is sent only after MP3 narration succeeds.</p>
+          <p id="dispatch-recovery" class="option-help" hidden>
+            <a href="https://github.com/leweex95/youtubesum/actions/workflows/summarize.yml" target="_blank" rel="noopener noreferrer">Check or run the workflow in private GitHub Actions</a>
+          </p>
           <section id="progress-panel" class="progress-panel" aria-live="polite" hidden>
             <div class="progress-heading"><span id="progress-spinner" class="spinner" aria-hidden="true" hidden></span><h3 id="progress-title">Request progress</h3><button id="cancel-request" class="cancel-button secondary-button" type="button" hidden>Cancel request</button></div>
             <ol id="progress-feed" class="progress-feed"></ol>
@@ -145,6 +153,6 @@
         <a href="how-it-works.html">How it works <span aria-hidden="true">→</span></a>
       </footer>
     </main>
-    <script src="app.js" defer></script>
+    <script src="app.js?v=20261201-bridge-recovery" defer></script>
   </body>
 </html>

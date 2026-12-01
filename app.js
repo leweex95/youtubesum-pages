@@ -24,6 +24,10 @@
   const formats = document.getElementById("summary-formats");
   const promptEditor = document.getElementById("prompt-editor");
   const promptList = document.getElementById("prompt-list");
+  const promptStatus = document.getElementById("prompt-status");
+  const promptRecovery = document.getElementById("prompt-recovery");
+  const retryPrompts = document.getElementById("retry-prompts");
+  const dispatchRecovery = document.getElementById("dispatch-recovery");
   const progressPanel = document.getElementById("progress-panel");
   const progressSpinner = document.getElementById("progress-spinner");
   const progressTitle = document.getElementById("progress-title");
@@ -41,7 +45,7 @@
   let cancelToken = null;
   let activeStatusToken = null;
   let cancellationRequested = false;
-  let promptTemplates = {};
+
   let activeRequestId = null;
   let rememberedRequest = null;
   const requestStorageKey = "youtubesum-recent-request";
@@ -194,7 +198,9 @@
     languageSelect.disabled = true;
     formats.disabled = true;
     submitButton.disabled = true;
-    promptTemplates = {};
+    promptStatus.textContent = "";
+    promptRecovery.hidden = true;
+    dispatchRecovery.hidden = true;
     promptList.replaceChildren();
     promptEditor.hidden = true;
     if (bridgeOrigin) {
@@ -308,6 +314,10 @@
   async function loadPromptTemplates() {
     if (!bridgeOrigin || !sessionToken) return;
     const sessionAtRequest = sessionToken;
+    promptEditor.hidden = false;
+    promptRecovery.hidden = true;
+    promptStatus.textContent = "Loading prompt previews…";
+    let status;
     try {
       const response = await fetch(`${bridgeOrigin}/api/prompts`, {
         method: "GET",
@@ -317,14 +327,19 @@
         redirect: "error",
         headers: { Authorization: `Bearer ${sessionAtRequest}` },
       });
+      status = response.status;
       const result = await response.json().catch(() => ({}));
       if (sessionToken !== sessionAtRequest) return;
-      if (!response.ok || result.ok !== true || !result.prompts || typeof result.prompts !== "object") {
+      if (response.status === 401) {
+        clearSession("Your sign-in expired. Sign in again to load prompt previews.");
+        return;
+      }
+      if (!response.ok || result.ok !== true || !result.prompts ||
+          !Object.values(result.prompts).some((template) => typeof template === "string" && template.trim())) {
         throw new Error("prompt_catalog_unavailable");
       }
-      promptTemplates = result.prompts;
       promptList.replaceChildren();
-      for (const [name, template] of Object.entries(promptTemplates)) {
+      for (const [name, template] of Object.entries(result.prompts)) {
         if (typeof template !== "string") continue;
         const details = document.createElement("details");
         details.className = "prompt-item";
@@ -336,17 +351,17 @@
         textarea.dataset.original = template;
         textarea.rows = 9;
         textarea.value = template;
-        textarea.disabled = !sessionToken;
+        textarea.disabled = busy || trackingJob || !sessionToken;
         label.append(document.createTextNode("Edit for this request"), textarea);
         details.append(summary, label);
         promptList.append(details);
       }
-      promptEditor.hidden = false;
+      promptStatus.textContent = "";
     } catch {
       if (sessionToken !== sessionAtRequest) return;
-      promptTemplates = {};
-      promptEditor.hidden = true;
-      setMessage("Signed in. Prompt previews are temporarily unavailable; the default prompt templates will be used.", "error");
+      const diagnostic = status ? ` (HTTP ${status})` : "";
+      promptStatus.textContent = `The preview service didn’t return templates${diagnostic}. You can still use the default prompts.`;
+      promptRecovery.hidden = false;
     }
   }
 
@@ -573,6 +588,7 @@
     progressSpinner.hidden = false;
     progressTitle.textContent = "Submitting request";
     setRequestControlsDisabled(true);
+    dispatchRecovery.hidden = true;
     setMessage("Sending a private workflow request…");
     try {
       const requestId = rememberedRequest?.id || crypto.randomUUID().replaceAll("-", "").toLowerCase();
@@ -596,14 +612,19 @@
         setMessage("A request was submitted recently. Wait a moment before trying again.", "error");
       } else if (!response.ok || result.ok !== true) {
         if (response.status === 400 || response.status === 415) rememberRequest(null);
-        setMessage("The secure bridge could not confirm submission. Check private Actions or retry.", "error");
+        dispatchRecovery.hidden = false;
+        const code = typeof result.error === "string" && /^[a-z_]{1,48}$/.test(result.error)
+          ? ` · ${result.error}` : "";
+        setMessage(`The bridge could not confirm submission (HTTP ${response.status}${code}). Check Actions before retrying or running it manually.`, "error");
       } else if (startTracking(requestId, result)) {
         input.value = "";
         scheduleCaptionCheck();
       } else {
-        setMessage("The bridge returned no usable tracking details. Check private Actions or retry.", "error");
+        dispatchRecovery.hidden = false;
+        setMessage("The bridge returned no usable tracking details. Check private Actions before retrying.", "error");
       }
     } catch {
+      dispatchRecovery.hidden = false;
       setMessage("The bridge could not confirm whether the request was accepted. Check private Actions before retrying.", "error");
       progressSpinner.hidden = true;
       progressPanel.hidden = true;
@@ -623,6 +644,9 @@
   signOutButton.addEventListener("click", () => {
     clearSession("Signed out. Sign in again to submit another request.");
     for (const textarea of promptList.querySelectorAll("textarea")) textarea.disabled = true;
+  });
+  retryPrompts.addEventListener("click", () => {
+    if (ensureSession()) void loadPromptTemplates();
   });
   input.addEventListener("input", scheduleCaptionCheck);
   form.addEventListener("submit", submitRequest);
