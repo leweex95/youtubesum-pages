@@ -147,7 +147,7 @@ h1 span { color: var(--green); }
 .setup-badge span { padding-right: 4px; font-size: 7px; }
 label { color: var(--text); font-size: 12px; font-weight: 600; }
 .auth-row { display: flex; gap: 9px; margin: 0 0 18px; }
-input, .request-options select, .prompt-item textarea {
+input, .request-options select {
   border: 1px solid var(--line-strong);
   border-radius: 8px;
   background: var(--bg);
@@ -185,15 +185,6 @@ button span { padding-left: 7px; }
 .request-options fieldset label { display: inline-flex; align-items: center; gap: 6px; margin: 0; color: var(--text); font-size: 11px; }
 .request-options fieldset input[type="checkbox"] { width: 14px; height: 14px; margin: 0; accent-color: var(--green); }
 .request-options fieldset label span { color: var(--muted); font-size: 10px; }
-.prompt-editor { padding-top: 13px; border-top: 1px solid var(--line); }
-.prompt-editor h3 { margin: 0 0 5px; font-size: 13px; }
-.prompt-editor h3 span { display: inline-block; margin-left: 6px; color: var(--muted); font-size: 10px; font-weight: 400; }
-.prompt-editor > p { margin: 0 0 10px; color: var(--muted); font-size: 11px; }
-.prompt-editor code { color: var(--green); }
-.prompt-item { margin-top: 7px; overflow: hidden; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-soft); }
-.prompt-item summary { padding: 9px 11px; color: var(--text); cursor: pointer; font-size: 11px; font-weight: 650; text-transform: capitalize; }
-.prompt-item label { display: block; padding: 0 10px 10px; font-size: 10px; }
-.prompt-item textarea { display: block; width: 100%; min-height: 150px; margin-top: 6px; padding: 10px; resize: vertical; font: 11px/1.55 ui-monospace, Consolas, monospace; }
 .setup-note { margin: 11px 0 0; color: var(--muted); font-size: 11px; line-height: 1.55; }
 .setup-note[data-state="error"] { color: var(--danger); }
 .setup-note[data-state="success"] { color: var(--green); }
@@ -317,7 +308,6 @@ footer a:hover { color: var(--green); }
   .brand { font-size: 10px; }
   .request-card { padding: 14px; }
   .request-options fieldset { gap: 8px 11px; padding: 10px; }
-  .prompt-editor h3 span { display: block; margin: 4px 0 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
@@ -383,7 +373,6 @@ footer a:hover { color: var(--green); }
 .request-pair label { margin: 0; }
 .dashboard .request-options select { min-height: 36px; }
 .dashboard .request-options fieldset { gap: 6px 12px; padding: 7px 10px; }
-.dashboard .prompt-editor { padding-top: 7px; }
 .dashboard .trust-row { flex-direction: row; gap: 8px 18px; margin-top: 12px; }
 .dashboard .how { gap: 10px 22px; padding-block: 12px; }
 .dashboard .section-intro .text-link { margin-top: 6px; }

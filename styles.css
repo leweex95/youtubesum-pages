@@ -78,15 +78,6 @@ button span { padding-left: 8px; }
 .request-options fieldset label { display: inline-flex; align-items: center; gap: 6px; margin: 0; color: var(--text); font-size: 12px; }
 .request-options fieldset input[type="checkbox"] { flex: 0 0 auto; width: 15px; height: 15px; margin: 0; accent-color: var(--green); }
 .request-options fieldset label span { color: var(--muted); font-size: 11px; }
-.prompt-editor { border-top: 1px solid var(--line); padding-top: 14px; }
-.prompt-editor h3 { margin: 0 0 5px; font-size: 14px; }
-.prompt-editor h3 span { display: inline-block; margin-left: 7px; color: var(--muted); font-size: 11px; font-weight: 400; }
-.prompt-editor > p { margin: 0 0 10px; color: var(--muted); font-size: 12px; }
-.prompt-editor code { color: var(--green); }
-.prompt-item { margin-top: 7px; border: 1px solid var(--line); border-radius: 5px; background: #fafbf8; }
-.prompt-item summary { padding: 9px 11px; color: #344239; cursor: pointer; font-size: 12px; font-weight: 650; text-transform: capitalize; }
-.prompt-item label { padding: 0 10px 10px; font-size: 11px; }
-.prompt-item textarea { display: block; width: 100%; min-height: 160px; margin-top: 6px; padding: 10px; resize: vertical; border: 1px solid #c7d0c7; border-radius: 4px; background: #fff; color: #29322b; font: 12px/1.55 var(--mono); }
 .progress-panel { margin-top: 17px; padding: 13px 15px; border: 1px solid #d0dbd0; border-radius: 6px; background: #f3f7f1; }
 .progress-heading { display: flex; align-items: center; gap: 9px; }
 .progress-heading h3 { margin: 0; color: #28382b; font-size: 13px; }
@@ -288,6 +279,7 @@ footer a { font-size: 12px; }
   .walkthrough-intro > p:last-child { font-size: 15px; }
   .walk-section { padding: 26px 0 29px; }
   .boundary-grid, .design-grid { grid-template-columns: 1fr; }
+  .prompt-catalog { grid-template-columns: 1fr; }
   .flow-list li { grid-template-columns: 30px minmax(0, 1fr); gap: 10px; }
   .flow-list p, .limits ul { font-size: 13px; }
   .walk-footer { flex-direction: column; }
@@ -301,15 +293,14 @@ footer a { font-size: 12px; }
   display: none;
 }
 
-#prompt-editor > summary { cursor: pointer; font-weight: 650; }
-#prompt-choice { margin-bottom: 8px; }
-#prompt-status:empty { display: none; }
-#prompt-list textarea { width: 100%; max-height: 28dvh; min-height: 90px; resize: vertical; padding: 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel-raised); color: var(--text); font: 12px/1.5 var(--mono); }
-#prompt-hint { margin: 6px 0 0; }
-.prompt-base-note { margin: 8px 0 7px; color: var(--muted); font-size: 11px; line-height: 1.5; }
-.base-prompt-links { display: flex; flex-wrap: wrap; gap: 7px; margin: 0 0 12px; }
-.base-prompt-links a { display: inline-flex; min-height: 30px; align-items: center; padding: 4px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--green); font-size: 11px; font-weight: 650; text-decoration: none; }
-.base-prompt-links a:hover { border-color: var(--green); text-decoration: underline; text-underline-offset: 3px; }
+.format-audio-note { margin: -7px 0 0; }
+.prompt-catalog { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.prompt-catalog section { padding: 16px 18px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel); }
+.prompt-catalog h3 { margin: 0 0 10px; color: var(--text); font-size: 14px; }
+.prompt-catalog ul { display: grid; gap: 7px; padding: 0; margin: 0; list-style: none; }
+.prompt-catalog li { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 14px; padding-top: 7px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
+.prompt-catalog li a { color: var(--green); font-size: 12px; font-weight: 650; text-decoration: underline; text-underline-offset: 3px; }
+.prompt-catalog li a:focus-visible { outline: 3px solid rgb(36 99 62 / 28%); outline-offset: 3px; }
 
 .architecture-scroll { overflow-x: auto; overscroll-behavior-inline: contain; margin: 0 -2px; padding: 2px; border: 1px solid var(--line); border-radius: 7px; background: #f7f8f4; }
 .architecture-scroll:focus-visible { outline: 3px solid rgb(36 99 62 / 28%); outline-offset: 3px; }

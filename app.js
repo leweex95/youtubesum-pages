@@ -20,13 +20,6 @@
   const captionStatus = document.getElementById("caption-status");
   const redeployButton = document.getElementById("redeploy-site");
   const formats = document.getElementById("summary-formats");
-  const promptEditor = document.getElementById("prompt-editor");
-  const promptList = document.getElementById("prompt-list");
-  const promptChoice = document.getElementById("prompt-choice");
-  const promptHint = document.getElementById("prompt-hint");
-  const promptStatus = document.getElementById("prompt-status");
-  const promptRecovery = document.getElementById("prompt-recovery");
-  const retryPrompts = document.getElementById("retry-prompts");
   const dispatchRecovery = document.getElementById("dispatch-recovery");
   const progressPanel = document.getElementById("progress-panel");
   const progressSpinner = document.getElementById("progress-spinner");
@@ -186,7 +179,6 @@
       : "GitHub sign-in verified. Submissions remain paused until private processing and MP3 email delivery pass an end-to-end check.", "success");
     speechControlsLocked = !SUBMISSIONS_ENABLED || busy || trackingJob;
     scheduleCaptionCheck();
-    promptEditor.hidden = false;
     updateRetryControls();
     if (rememberedRequest && !trackingJob) void recoverRequest(token);
   }
@@ -209,15 +201,7 @@
     languageSelect.disabled = true;
     formats.disabled = true;
     submitButton.disabled = true;
-    promptStatus.textContent = "";
-    promptRecovery.hidden = true;
     dispatchRecovery.hidden = true;
-    promptList.replaceChildren();
-    promptChoice.replaceChildren();
-    promptChoice.hidden = true;
-    promptHint.hidden = true;
-    promptEditor.hidden = true;
-    promptEditor.open = false;
     if (bridgeOrigin) {
       badge.hidden = true;
       setMessage(message);
@@ -354,76 +338,6 @@
     updateSpeechControls();
     formats.disabled = paused || disabled || !sessionToken;
     submitButton.disabled = paused || disabled || busy || trackingJob || !sessionToken;
-    for (const textarea of promptList.querySelectorAll("textarea")) textarea.disabled = disabled || !sessionToken;
-  }
-
-  function showSelectedPrompt() {
-    for (const textarea of promptList.querySelectorAll("textarea[data-preset]")) {
-      textarea.hidden = textarea.dataset.preset !== promptChoice.value;
-    }
-  }
-
-  async function loadPromptTemplates() {
-    if (!bridgeOrigin || !sessionToken) return;
-    const sessionAtRequest = sessionToken;
-    promptEditor.hidden = false;
-    promptRecovery.hidden = true;
-    promptStatus.textContent = "Loading prompt previews…";
-    let status;
-    try {
-      const response = await fetch(`${bridgeOrigin}/api/prompts`, {
-        method: "GET",
-        mode: "cors",
-        credentials: "omit",
-        cache: "no-store",
-        redirect: "error",
-        headers: { Authorization: `Bearer ${sessionAtRequest}` },
-      });
-      status = response.status;
-      const result = await response.json().catch(() => ({}));
-      if (sessionToken !== sessionAtRequest) return;
-      if (response.status === 401) {
-        clearSession("Your sign-in expired. Sign in again to load prompt previews.");
-        return;
-      }
-      if (!response.ok || result.ok !== true || !result.prompts ||
-          !Object.values(result.prompts).some((template) => typeof template === "string" && template.trim())) {
-        throw new Error("prompt_catalog_unavailable");
-      }
-      const labels = {
-        concise: "Concise", detailed: "Detailed", key_takeaways: "Key takeaways",
-        critical: "Critical analysis", "system:chunk_summary.md": "Chunk summary",
-        "system:chunk_reduction.md": "Chunk reduction",
-        "system:final_synthesis.md": "Final synthesis",
-      };
-      promptList.replaceChildren();
-      promptChoice.replaceChildren();
-      for (const [name, title] of Object.entries(labels)) {
-        const template = result.prompts[name];
-        if (typeof template !== "string" || !template.trim()) continue;
-        const option = document.createElement("option");
-        option.value = name;
-        option.textContent = title;
-        promptChoice.append(option);
-        const textarea = document.createElement("textarea");
-        textarea.dataset.preset = name;
-        textarea.dataset.original = template;
-        textarea.setAttribute("aria-label", `${title} prompt`);
-        textarea.rows = 7;
-        textarea.value = template;
-        textarea.disabled = busy || trackingJob || !sessionToken;
-        promptList.append(textarea);
-      }
-      showSelectedPrompt();
-      promptChoice.hidden = false;
-      promptHint.hidden = false;
-      promptStatus.textContent = "";
-    } catch {
-      if (sessionToken !== sessionAtRequest) return;
-      const diagnostic = status ? ` (HTTP ${status})` : "";
-      promptStatus.textContent = `The preview service didn’t return templates${diagnostic}. You can still use the default prompts.`;
-      promptRecovery.hidden = false;
-    }
   }
 
   function addProgress(message, state = "pending") {
@@ -558,19 +472,11 @@
   function submissionOptions() {
     const selectedFormats = Array.from(formats.querySelectorAll('input[name="format"]:checked')).map((item) => item.value);
     if (!selectedFormats.includes("concise")) throw new Error("Keep Concise selected because MP3 narration uses that format.");
-    const promptOverrides = {};
-    for (const textarea of promptList.querySelectorAll("textarea[data-preset]")) {
-      const name = textarea.dataset.preset;
-      const applicable = selectedFormats.includes(name) || name.startsWith("system:");
-      if (applicable && textarea.value !== textarea.dataset.original) {
-        promptOverrides[name] = textarea.value;
-      }
-    }
     return {
       mode: "auto", output_language: languageSelect.value || "en",
       tts_engine: ttsSelect.value || "qwen-kaggle",
       stt_engine: sttSelect.value || "disabled",
-      formats: selectedFormats, prompt_overrides: promptOverrides,
+      formats: selectedFormats,
     };
   }
 
@@ -773,14 +679,6 @@
   signInButton.addEventListener("click", startSignIn);
   signOutButton.addEventListener("click", () => {
     clearSession("Signed out. Sign in again to submit another request.");
-    for (const textarea of promptList.querySelectorAll("textarea")) textarea.disabled = true;
-  });
-  promptEditor.addEventListener("toggle", () => {
-    if (promptEditor.open && !promptList.children.length && ensureSession()) void loadPromptTemplates();
-  });
-  promptChoice.addEventListener("change", showSelectedPrompt);
-  retryPrompts.addEventListener("click", () => {
-    if (ensureSession()) void loadPromptTemplates();
   });
   input.addEventListener("input", scheduleCaptionCheck);
   form.addEventListener("submit", submitRequest);

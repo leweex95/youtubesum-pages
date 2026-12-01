@@ -96,8 +96,32 @@
           </div>
         </section>
 
+        <section class="walk-section" aria-labelledby="prompts-title">
+          <div class="walk-heading"><span class="walk-index">03</span><div><h2 id="prompts-title">Inspect or change the prompts</h2><p>Open this section when you want to review the instructions the summarizer uses. The prompt files live in the private repository; editing and committing one changes the default for later requests.</p></div></div>
+          <div class="prompt-catalog">
+            <section aria-labelledby="format-prompts-title">
+              <h3 id="format-prompts-title">Summary formats</h3>
+              <ul>
+                <li><span>Concise</span><a href="https://github.com/leweex95/youtubesum/blob/main/prompts/concise.md" target="_blank" rel="noopener noreferrer">View</a><a href="https://github.com/leweex95/youtubesum/edit/main/prompts/concise.md" target="_blank" rel="noopener noreferrer">Edit</a></li>
+                <li><span>Detailed</span><a href="https://github.com/leweex95/youtubesum/blob/main/prompts/detailed.md" target="_blank" rel="noopener noreferrer">View</a><a href="https://github.com/leweex95/youtubesum/edit/main/prompts/detailed.md" target="_blank" rel="noopener noreferrer">Edit</a></li>
+                <li><span>Key takeaways</span><a href="https://github.com/leweex95/youtubesum/blob/main/prompts/key_takeaways.md" target="_blank" rel="noopener noreferrer">View</a><a href="https://github.com/leweex95/youtubesum/edit/main/prompts/key_takeaways.md" target="_blank" rel="noopener noreferrer">Edit</a></li>
+                <li><span>Critical analysis</span><a href="https://github.com/leweex95/youtubesum/blob/main/prompts/critical_analysis.md" target="_blank" rel="noopener noreferrer">View</a><a href="https://github.com/leweex95/youtubesum/edit/main/prompts/critical_analysis.md" target="_blank" rel="noopener noreferrer">Edit</a></li>
+              </ul>
+            </section>
+            <section aria-labelledby="system-prompts-title">
+              <h3 id="system-prompts-title">Long-transcript stages</h3>
+              <ul>
+                <li><span>Chunk summary</span><a href="https://github.com/leweex95/youtubesum/blob/main/prompts/chunk_summary.md" target="_blank" rel="noopener noreferrer">View</a><a href="https://github.com/leweex95/youtubesum/edit/main/prompts/chunk_summary.md" target="_blank" rel="noopener noreferrer">Edit</a></li>
+                <li><span>Chunk reduction</span><a href="https://github.com/leweex95/youtubesum/blob/main/prompts/chunk_reduction.md" target="_blank" rel="noopener noreferrer">View</a><a href="https://github.com/leweex95/youtubesum/edit/main/prompts/chunk_reduction.md" target="_blank" rel="noopener noreferrer">Edit</a></li>
+                <li><span>Final synthesis</span><a href="https://github.com/leweex95/youtubesum/blob/main/prompts/final_synthesis.md" target="_blank" rel="noopener noreferrer">View</a><a href="https://github.com/leweex95/youtubesum/edit/main/prompts/final_synthesis.md" target="_blank" rel="noopener noreferrer">Edit</a></li>
+              </ul>
+            </section>
+          </div>
+          <p class="diagram-note">The four format prompts are used to produce their corresponding text summaries. In automatic mode, a long transcript adds chunk-summary, reduction, and final-synthesis calls before those format outputs. GitHub requires you to sign in to view this private repository. The extra safety instruction that marks transcript content untrusted is maintained in application code.</p>
+        </section>
+
         <section class="walk-section" aria-labelledby="design-title">
-          <div class="walk-heading"><span class="walk-index">03</span><div><h2 id="design-title">Engineering choices</h2><p>These choices make the workflow easier to check, recover, and change.</p></div></div>
+          <div class="walk-heading"><span class="walk-index">04</span><div><h2 id="design-title">Engineering choices</h2><p>These choices make the workflow easier to check, recover, and change.</p></div></div>
           <div class="design-grid">
             <div><h3>Narrow request boundary</h3><p>The bridge accepts one validated video URL and can trigger or cancel only the intended private workflow. A request-scoped cancellation token cannot control another run. It does not return private output to the browser.</p></div>
             <div><h3>Keep work resumable</h3><p>Successful processing stages are checkpointed. On a retry, the app checks that inputs, settings, and saved files still match before reusing results.</p></div>
@@ -109,7 +133,7 @@
         </section>
 
         <section class="walk-section limits" aria-labelledby="limits-title">
-          <div class="walk-heading"><span class="walk-index">04</span><div><h2 id="limits-title">Limits</h2><p>Important dependencies are stated plainly.</p></div></div>
+          <div class="walk-heading"><span class="walk-index">05</span><div><h2 id="limits-title">Limits</h2><p>Important dependencies are stated plainly.</p></div></div>
           <ul>
             <li>The Windows PC and its self-hosted runner must be online. GitHub’s queue is temporary; this is not a durable job service.</li>
             <li>Captions may be missing or inaccurate. ChatGPT browser automation can break when login, usage limits, or the website changes.</li>
