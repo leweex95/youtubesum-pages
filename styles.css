@@ -371,6 +371,8 @@ footer a { font-size: 12px; }
 #prompt-editor > summary { margin-bottom: 8px; }
 #prompt-status:empty { display: none; }
 @media (max-width: 560px) {
+  .dashboard .request-card { margin-block: 12px 6px; }
+  .dashboard .progress-feed { max-height: min(17dvh, 105px); }
   .dashboard .request-row { display: grid; grid-template-columns: 1fr 1fr; }
   .dashboard .request-row input { grid-column: 1 / -1; }
   .dashboard .request-row button { width: 100%; }
