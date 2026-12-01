@@ -3,6 +3,13 @@ const GITHUB_API = "https://api.github.com";
 const OWNER_ACTIONS_URL = "https://github.com/leweex95/youtubesum/actions/workflows/summarize.yml";
 const SESSION_SECONDS = 10 * 60;
 const MAX_BODY_BYTES = 24 * 1024;
+const STT_ENGINES = new Set([
+  "disabled", "local-small", "local-tiny",
+  "kaggle-tiny", "kaggle-tiny.en", "kaggle-base", "kaggle-base.en",
+  "kaggle-small", "kaggle-small.en", "kaggle-medium", "kaggle-medium.en",
+  "kaggle-large-v1", "kaggle-large-v2", "kaggle-large-v3", "kaggle-large-v3-turbo",
+  "kaggle-turbo", "kaggle-distil-large-v3",
+]);
 const MAX_LIBRARY_RECORD_BYTES = 900 * 1024;
 const PROMPT_FILES = Object.freeze({
   concise: "prompts/concise.md",
@@ -399,7 +406,7 @@ async function dispatchWorkflow(request, env) {
   const tts = body.tts_engine;
   const stt = body.stt_engine;
   if ((tts !== undefined && !["qwen-kaggle", "edge"].includes(tts)) ||
-      (stt !== undefined && !["disabled", "local-small", "local-tiny"].includes(stt))) {
+      (stt !== undefined && !STT_ENGINES.has(stt))) {
     return jsonResponse({ ok: false, error: "invalid_request" }, 400, request, env);
   }
   const speechEngines = tts !== undefined || stt !== undefined

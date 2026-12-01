@@ -327,6 +327,7 @@ test("owner dispatch rejects unsupported modes, formats, and prompt overrides", 
   for (const body of [
     { youtube_url: "https://youtu.be/jNQXAC9IVRw", request_id: "0123456789abcdef0123456789abcdef", mode: "untrusted" },
     { youtube_url: "https://youtu.be/jNQXAC9IVRw", request_id: "0123456789abcdef0123456789abcdef", output_language: "hu" },
+    { youtube_url: "https://youtu.be/jNQXAC9IVRw", request_id: "0123456789abcdef0123456789abcdef", stt_engine: "kaggle-untrusted" },
     { youtube_url: "https://youtu.be/jNQXAC9IVRw", request_id: "0123456789abcdef0123456789abcdef", formats: ["detailed"] },
     { youtube_url: "https://youtu.be/jNQXAC9IVRw", request_id: "0123456789abcdef0123456789abcdef", prompt_overrides: { concise: "missing placeholders" } },
   ]) {
@@ -428,7 +429,7 @@ async function verifyDispatch(dispatchStatus) {
         mode: "chunked",
         output_language: "es",
         tts_engine: "edge",
-        stt_engine: "local-tiny",
+        stt_engine: "kaggle-large-v3-turbo",
         formats: ["concise", "detailed"],
         prompt_overrides: { concise: "Summary in {output_language}: {transcript}" },
       }),
@@ -458,7 +459,7 @@ async function verifyDispatch(dispatchStatus) {
     assert.match(dispatch.inputs.status_token, /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
     assert.equal(dispatch.inputs.summary_mode, "chunked");
     assert.equal(dispatch.inputs.output_language, "es");
-    assert.equal(dispatch.inputs.speech_engines, "edge:local-tiny");
+    assert.equal(dispatch.inputs.speech_engines, "edge:kaggle-large-v3-turbo");
     assert.deepEqual(JSON.parse(dispatch.inputs.existing_keywords), []);
     assert.match(dispatch.inputs.archive_token, /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
     assert.equal(Object.hasOwn(result, "archive_token"), false);
