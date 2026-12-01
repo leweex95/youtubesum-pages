@@ -435,12 +435,22 @@ async function dispatchWorkflow(request, env) {
       },
     }),
   });
-  if (dispatchResponse.status !== 204) {
+  if (!dispatchResponse.ok) {
     // Definitive validation and authorization errors mean no run was created.
     if ([400, 401, 403, 404, 422, 429].includes(dispatchResponse.status)) {
       await record.fetch("https://dispatch.internal/", { method: "DELETE" });
     }
-    return jsonResponse({ ok: false, error: "workflow_dispatch_failed" }, 502, request, env);
+    const errors = {
+      400: "workflow_dispatch_invalid",
+      401: "workflow_dispatch_unauthenticated",
+      403: "workflow_dispatch_forbidden",
+      404: "workflow_dispatch_not_found",
+      422: "workflow_dispatch_invalid",
+      429: "workflow_dispatch_rate_limited",
+    };
+    return jsonResponse({
+      ok: false, error: errors[dispatchResponse.status] || "workflow_dispatch_failed",
+    }, 502, request, env);
   }
 
   return requestAccessResponse(request, env, requestId, 202);

@@ -281,7 +281,7 @@ test("owner dispatch rejects unsupported modes, formats, and prompt overrides", 
   }
 });
 
-test("owner dispatch uses a short-lived session and a narrowly scoped installation token", async () => {
+async function verifyDispatch(dispatchStatus) {
   const generated = await crypto.subtle.generateKey(
     { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: Uint8Array.of(1, 0, 1), hash: "SHA-256" },
     true,
@@ -326,7 +326,9 @@ test("owner dispatch uses a short-lived session and a narrowly scoped installati
       return Response.json({ token: "temporary-installation-token" }, { status: 201 });
     }
     if (url.endsWith("/actions/workflows/summarize.yml/dispatches")) {
-      return new Response(null, { status: 204 });
+      return dispatchStatus === 200
+        ? Response.json({ workflow_run_id: 123 })
+        : new Response(null, { status: 204 });
     }
     if (url.endsWith("/actions/runs/123/cancel")) return new Response(null, { status: 202 });
     if (url.includes("/contents/prompts/")) {
@@ -501,7 +503,11 @@ test("owner dispatch uses a short-lived session and a narrowly scoped installati
   } finally {
     globalThis.fetch = originalFetch;
   }
-});
+}
+
+for (const status of [200, 204]) {
+  test(`owner dispatch accepts GitHub HTTP ${status} with a narrowly scoped installation token`, () => verifyDispatch(status));
+}
 
 test("caption probe distinguishes tracks, a playable video without tracks, and unknown", () => {
   const videoId = "jNQXAC9IVRw";
