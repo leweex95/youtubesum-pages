@@ -17,8 +17,6 @@
   const languageSelect = document.getElementById("output-language");
   const ttsSelect = document.getElementById("tts-engine");
   const sttSelect = document.getElementById("stt-engine");
-  const sttControl = document.getElementById("stt-control");
-  const sttTooltip = document.getElementById("stt-tooltip");
   const captionStatus = document.getElementById("caption-status");
   const redeployButton = document.getElementById("redeploy-site");
   const formats = document.getElementById("summary-formats");
@@ -85,7 +83,6 @@
   let pollTimer = null;
   let captionTimer = null;
   let captionRequest = null;
-  let captionState = "idle";
   let captionUrl = null;
   let speechControlsLocked = true;
   const seenProgress = new Set();
@@ -109,19 +106,12 @@
   function setBadge(message, state = "") {
     badge.replaceChildren(document.createTextNode("● " + message));
     badge.dataset.state = state;
+    badge.hidden = !sessionToken && !trackingJob;
   }
 
   function updateSpeechControls() {
     ttsSelect.disabled = speechControlsLocked;
     sttSelect.disabled = speechControlsLocked;
-    sttControl.tabIndex = sttSelect.disabled ? 0 : -1;
-    if (!sessionToken) {
-      sttTooltip.textContent = "Sign in to choose a fallback.";
-    } else {
-      sttTooltip.textContent = captionState === "available"
-        ? "This video has YouTube captions. Whisper only runs if the runner can’t use them."
-        : "Whisper only runs if the Windows runner can’t use captions.";
-    }
   }
 
   function cancelCaptionCheck() {
@@ -134,7 +124,6 @@
   function scheduleCaptionCheck() {
     cancelCaptionCheck();
     captionUrl = null;
-    captionState = "idle";
     captionStatus.textContent = "";
     try {
       if (sessionToken && SUBMISSIONS_ENABLED) captionUrl = normalizeVideoUrl(input.value.trim());
@@ -166,14 +155,13 @@
           if (result.ok && ["available", "unavailable"].includes(result.availability)) state = result.availability;
         }
       } catch {
-        // An unavailable check leaves the fallback selectable.
+        // The runner still checks captions if the quick check is inconclusive.
       }
       if (captionRequest !== controller || sessionToken !== token) return;
       captionRequest = null;
-      captionState = state;
       captionStatus.textContent = {
-        available: "YouTube captions found. Whisper is used only if the runner can’t use them.",
-        unavailable: "No captions found in the quick check.",
+        available: "YouTube captions found. The runner will try them first.",
+        unavailable: "No captions found in the quick check. The runner will check again before transcribing.",
         unknown: "",
       }[state];
       updateSpeechControls();
@@ -184,6 +172,7 @@
     sessionToken = token;
     sessionExpiresAt = expiresAt;
     signInButton.hidden = true;
+    document.getElementById("sign-in-note").hidden = true;
     signOutButton.hidden = false;
     input.disabled = !SUBMISSIONS_ENABLED;
     redeployButton.disabled = redeploying;
@@ -193,7 +182,7 @@
     submitButton.disabled = !SUBMISSIONS_ENABLED || busy || trackingJob;
     setBadge("OWNER SIGNED IN", "ready");
     setMessage(SUBMISSIONS_ENABLED
-      ? "Signed in for this browser session. The Windows runner must be online; queued jobs may expire after about 24 hours."
+      ? "Signed in. The Windows runner must be online."
       : "GitHub sign-in verified. Submissions remain paused until private processing and MP3 email delivery pass an end-to-end check.", "success");
     speechControlsLocked = !SUBMISSIONS_ENABLED || busy || trackingJob;
     scheduleCaptionCheck();
@@ -202,7 +191,7 @@
     if (rememberedRequest && !trackingJob) void recoverRequest(token);
   }
 
-  function clearSession(message = "Sign in with the owner’s GitHub account to submit a request.") {
+  function clearSession(message = "") {
     sessionToken = null;
     sessionExpiresAt = 0;
     setFormLocked(trackingJob);
@@ -211,6 +200,7 @@
     scheduleCaptionCheck();
     signInButton.disabled = busy;
     signInButton.hidden = false;
+    document.getElementById("sign-in-note").hidden = false;
     signOutButton.hidden = true;
     input.disabled = true;
     redeployButton.disabled = true;
@@ -229,7 +219,7 @@
     promptEditor.hidden = true;
     promptEditor.open = false;
     if (bridgeOrigin) {
-      setBadge("SIGN IN REQUIRED");
+      badge.hidden = true;
       setMessage(message);
     }
   }
@@ -289,7 +279,6 @@
       return;
     }
     clearSession("GitHub sign-in did not complete. Please try again.");
-    setBadge("SIGN IN FAILED", "error");
   }
 
   function startSignIn() {
@@ -598,11 +587,9 @@
     if (token && token.length < 4096 && Number.isSafeInteger(expiresAt) && expiresAt > Date.now()) {
       setAuthenticated(token, expiresAt);
     } else if (error === "account_not_allowed") {
-      setBadge("ACCOUNT NOT ALLOWED", "error");
       setMessage("Sign in with the owner’s GitHub account to submit a request.", "error");
     } else {
-      setBadge("SIGN IN FAILED", "error");
-      setMessage("GitHub sign-in did not complete. Please try again.", "error");
+        setMessage("GitHub sign-in did not complete. Please try again.", "error");
     }
     return true;
   }

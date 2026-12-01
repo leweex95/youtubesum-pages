@@ -297,40 +297,6 @@ footer a { font-size: 12px; }
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
 
-.stt-control {
-  position: relative;
-}
-
-.stt-control select {
-  width: 100%;
-}
-
-.stt-control select:disabled {
-  pointer-events: none;
-}
-
-#stt-tooltip {
-  position: absolute;
-  z-index: 2;
-  bottom: calc(100% + .35rem);
-  inset-inline-start: 0;
-  width: max-content;
-  max-width: 100%;
-  padding: .45rem .65rem;
-  color: CanvasText;
-  background: Canvas;
-  border: 1px solid currentColor;
-  border-radius: .35rem;
-  font-size: .85rem;
-  opacity: 0;
-  pointer-events: none;
-}
-
-.stt-control:hover #stt-tooltip,
-.stt-control:focus-within #stt-tooltip {
-  opacity: 1;
-}
-
 #caption-status:empty {
   display: none;
 }

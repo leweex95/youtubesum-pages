@@ -350,3 +350,46 @@ footer a:hover { color: var(--green); }
 .progress-timing { display: flex; flex-wrap: wrap; gap: 5px 12px; margin-block: 10px; font-size: 11px; color: var(--muted); }
 #elapsed-time { font-variant-numeric: tabular-nums; color: var(--text); }
 #time-progress { width: 100%; height: 7px; accent-color: var(--green); }
+
+.github-link { display: inline-flex; align-items: center; gap: 5px; }
+.github-link span { padding-left: 0; }
+.redeploy-button svg, .github-link svg { display: block; flex-shrink: 0; }
+.redeploy-button { border-radius: 9px; }
+
+.dashboard .topbar { min-height: 56px; height: auto; padding-block: 8px; }
+.dashboard .hero { padding: clamp(14px, 1.7vw, 20px) 0 10px; }
+.dashboard .hero-grid { gap: clamp(14px, 4vw, 44px); }
+.dashboard .hero-copy h1 { margin-block: 12px; }
+.dashboard .hero-link { margin-top: 9px; }
+.dashboard .request-card { padding: clamp(12px, 1.5vw, 18px); }
+.dashboard .card-heading { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+.card-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 7px; margin-left: auto; }
+.card-actions button { min-height: 34px; }
+.card-actions .setup-badge { margin: 0; }
+.sign-in-button { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.sign-in-button:not(:disabled) {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent), 0 0 18px color-mix(in srgb, var(--accent) 32%, transparent);
+  transition: box-shadow .18s ease, transform .18s ease;
+}
+.sign-in-button:not(:disabled):is(:hover, :focus-visible) {
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 48%, transparent), 0 0 26px color-mix(in srgb, var(--accent) 52%, transparent);
+}
+#sign-in-note { margin: 0 0 9px; }
+.dashboard :is(input, select):disabled { opacity: .58; }
+.dashboard #setup-note:empty { margin: 0; }
+.dashboard .request-options { gap: 10px; margin-top: 10px; }
+.request-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.request-pair > div { display: grid; gap: 3px; }
+.request-pair label { margin: 0; }
+.dashboard .request-options select { min-height: 36px; }
+.dashboard .request-options fieldset { gap: 6px 12px; padding: 7px 10px; }
+.dashboard .prompt-editor { padding-top: 7px; }
+.dashboard .trust-row { flex-direction: row; gap: 8px 18px; margin-top: 12px; }
+.dashboard .how { gap: 10px 22px; padding-block: 12px; }
+.dashboard .section-intro .text-link { margin-top: 6px; }
+.dashboard .privacy-note { margin-top: 2px; padding: 8px 11px; }
+.dashboard footer { flex-direction: row; flex-wrap: wrap; gap: 8px; padding: 10px 0 14px; }
+
+@media (max-width: 760px) {
+  .dashboard .steps { gap: 8px; margin-top: 0; }
+}
