@@ -390,6 +390,7 @@ async function verifyDispatch(dispatchStatus) {
     if (url.endsWith("/app/installations/67890/access_tokens")) {
       return Response.json({ token: "temporary-installation-token" }, { status: 201 });
     }
+    if (url.endsWith("/actions/workflows/publish-public-site.yml/dispatches")) return new Response(null, { status: 204 });
     if (url.endsWith("/actions/workflows/summarize.yml/dispatches")) {
       return dispatchStatus === 200
         ? Response.json({ workflow_run_id: 123 })
@@ -416,6 +417,18 @@ async function verifyDispatch(dispatchStatus) {
   };
 
   try {
+    const unauthorized = await handleRequest(new Request("https://bridge.workers.dev/api/redeploy", {
+      method: "POST", headers: { Origin: env.PAGES_ORIGIN },
+    }), env);
+    assert.equal(unauthorized.status, 401);
+    assert.equal(calls.length, 0);
+    const publish = await handleRequest(new Request("https://bridge.workers.dev/api/redeploy", {
+      method: "POST", headers: { Origin: env.PAGES_ORIGIN, Authorization: `Bearer ${session.token}` },
+    }), env);
+    assert.equal(publish.status, 202);
+    assert.match(calls[1].url, /publish-public-site\.yml\/dispatches$/);
+    assert.deepEqual(JSON.parse(calls[1].init.body), { ref: "main", inputs: { dry_run: "false" } });
+    calls.length = 0;
     const request = new Request("https://bridge.workers.dev/api/dispatch", {
       method: "POST",
       headers: {

@@ -10,7 +10,8 @@ test("request page links to the public walkthrough and starts disabled", async (
   assert.match(html, /id="sign-in"[^>]*disabled/);
   assert.match(html, /id="video-url"[^>]*disabled/);
   assert.match(html, /id="submit-request"[^>]*disabled/);
-  assert.match(html, /id="summary-mode"/);
+  assert.doesNotMatch(html, /id="summary-mode"/);
+  assert.match(html, /id="stt-engine"/);
   assert.match(html, /id="prompt-editor"/);
   assert.match(html, /id="progress-panel"/);
   assert.match(html, /id="cancel-request"[^>]*hidden>Cancel request/);

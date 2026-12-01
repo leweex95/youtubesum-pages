@@ -29,8 +29,8 @@ const PROGRESS_STATES = Object.freeze({
   email_sent: ["pending", "Email sent (SMTP accepted)"],
   email_failed: ["failure", "Email delivery failed"],
   failed: ["failure", "Processing failed"],
-  caption_download_failed: ["failure", "Caption download failed. Select a Whisper fallback in Settings and try again."],
-  captions_missing: ["failure", "No usable captions. Select a Whisper fallback in Settings and try again."],
+  caption_download_failed: ["failure", "Caption download failed. Choose a Whisper fallback on the form and try again."],
+  captions_missing: ["failure", "No usable captions. Choose a Whisper fallback on the form and try again."],
   transcription_failed: ["failure", "Whisper couldn’t transcribe the audio. Open Actions for details."],
 });
 
@@ -120,7 +120,11 @@ export async function handleRequest(request, env) {
     if (request.method === "POST") return checkCaptions(request, env);
   }
 
-  if (url.pathname === "/api/dispatch" && request.method === "OPTIONS") {
+  if (url.pathname === "/api/redeploy" && request.method === "POST") {
+    return redeploySite(request, env);
+  }
+
+  if (["/api/dispatch", "/api/redeploy"].includes(url.pathname) && request.method === "OPTIONS") {
     return preflight(request, env);
   }
 
@@ -369,6 +373,23 @@ async function checkCaptions(request, env) {
     // The Windows runner still checks captions before considering transcription.
   }
   return jsonResponse({ ok: true, availability }, 200, request, env);
+}
+
+async function redeploySite(request, env) {
+  if (!isAllowedPagesOrigin(request, env) || !await hasOwnerSession(request, env)) {
+    return jsonResponse({ ok: false, error: "unauthorized" }, 401, request, env);
+  }
+  if (!configuredForDispatch(env)) return jsonResponse({ ok: false, error: "bridge_not_configured" }, 503, request, env);
+  const token = await createInstallationToken(env, { actions: "write" });
+  const repo = `${env.REPOSITORY_OWNER}/${env.REPOSITORY_NAME}`;
+  const result = await fetch(`${GITHUB_API}/repos/${repo}/actions/workflows/publish-public-site.yml/dispatches`, {
+    method: "POST",
+    headers: githubHeaders(token),
+    body: JSON.stringify({ ref: "main", inputs: { dry_run: "false" } }),
+  });
+  return result.ok
+    ? jsonResponse({ ok: true }, 202, request, env)
+    : jsonResponse({ ok: false, error: "publish_dispatch_failed" }, 502, request, env);
 }
 
 async function dispatchWorkflow(request, env) {
