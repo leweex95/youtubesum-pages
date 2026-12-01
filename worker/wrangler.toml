@@ -26,3 +26,9 @@ class_name = "RequestDispatch"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["RequestDispatch"]
+
+[[d1_databases]]
+binding = "SUMMARY_DB"
+database_name = "youtubesum-library"
+database_id = "f335f863-31b4-4f56-afea-3a50d2504634"
+migrations_dir = "migrations"
