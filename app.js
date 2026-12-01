@@ -8,7 +8,6 @@
   const OWNER_ACTIONS_URL = "https://github.com/leweex95/youtubesum/actions/workflows/summarize.yml";
 
   const form = document.getElementById("request-form");
-  const settingsDialog = document.getElementById("settings-dialog");
   const input = document.getElementById("video-url");
   const signInButton = document.getElementById("sign-in");
   const signOutButton = document.getElementById("sign-out");
@@ -210,7 +209,6 @@
     promptHint.hidden = true;
     promptEditor.hidden = true;
     promptEditor.open = false;
-    if (settingsDialog.open) settingsDialog.close();
     if (bridgeOrigin) {
       setBadge("SIGN IN REQUIRED");
       setMessage(message);
@@ -673,8 +671,6 @@
     clearSession("Signed out. Sign in again to submit another request.");
     for (const textarea of promptList.querySelectorAll("textarea")) textarea.disabled = true;
   });
-  document.getElementById("open-settings").addEventListener("click", () => settingsDialog.showModal());
-  document.getElementById("close-settings").addEventListener("click", () => settingsDialog.close());
   promptEditor.addEventListener("toggle", () => {
     if (promptEditor.open && !promptList.children.length && ensureSession()) void loadPromptTemplates();
   });
