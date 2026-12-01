@@ -20,7 +20,7 @@ npx wrangler@4 login
 npx wrangler@4 deploy
 ```
 
-Copy the resulting `workers.dev` URL. The placeholder App identifiers intentionally leave sign-in and dispatch unavailable.
+Copy the resulting `workers.dev` URL. For a new installation, configure the App identifiers and secrets in the steps below before testing sign-in or dispatch.
 
 ## 2. Create the GitHub App
 
@@ -57,7 +57,7 @@ Paste the GitHub App Client Secret, the full PEM private key, and the generated 
 npx wrangler@4 deploy
 ```
 
-The Worker URL is public configuration, not a secret. It may be added to `BRIDGE_URL` for owner sign-in verification while `SUBMISSIONS_ENABLED` remains `false`. Run the site and Worker tests and review the public Pages diff before pushing. The Pages deployment workflow publishes `index.html`, `how-it-works.html`, `styles.css`, and `app.js`; it does not publish Worker source or setup notes as site assets.
+The Worker URL is public configuration, not a secret. It may be added to `BRIDGE_URL` for owner sign-in verification while `SUBMISSIONS_ENABLED` remains `false`. Run the site and Worker tests and review the public Pages diff before pushing. The Pages deployment workflow publishes `index.html`, `how-it-works.html`, `styles.css`, `theme.css`, `app.js`, and `theme.js`; it does not publish Worker source or setup notes as site assets.
 
 Also narrow the `connect-src` entry in the Content-Security-Policy meta tag in `index.html` from `https://*.workers.dev` to the exact Worker origin.
 
@@ -83,4 +83,20 @@ Keep `SUBMISSIONS_ENABLED` false until all end-to-end steps above pass. The priv
 - The prompt catalogue endpoint requires an owner session and reads only the seven allowlisted prompt files. Prompt edits are validated, passed only to that private run, and do not modify repository files.
 - Progress is limited to fixed milestone descriptions stored as private-repository commit statuses. No user URL, prompt text, transcript, summary, email address, or log content is included in those statuses.
 - The Worker has no endpoint for logs, artifacts, transcripts, summaries, SMTP configuration, or runner details.
-- Keep the public repository's workflows limited to Pages deployment from trusted `main`; do not add pull-request jobs that receive Cloudflare deployment secrets.
+- Keep production deployments on trusted `main`. Pull-request and feature-branch jobs must never receive the Cloudflare deployment credential.
+
+## Automatic production deployment
+
+In Cloudflare, create an API token using the **Edit Cloudflare Workers** template, scoped to the account that owns `youtubesum-submit`. In [this repository's GitHub Actions settings](https://github.com/leweex95/youtubesum-pages/settings/secrets/actions), save the token as the Actions secret `CLOUDFLARE_API_TOKEN` and save the Cloudflare account ID as the Actions variable `CLOUDFLARE_ACCOUNT_ID`.
+
+The [Deploy Cloudflare Worker workflow](../.github/workflows/worker.yml) runs after changes to `worker/` or the deployment workflow reach `main`. It can also be run manually from `main` in Actions. It tests and deploys the Worker, then checks the live health endpoint and caption preflight without submitting a video. Existing GitHub App and session secrets remain in Cloudflare.
+
+## Rollout and request recovery
+
+For a coordinated release, put the matching workflow inputs on the private repository’s `main` before exposing new request fields to the deployed Worker. Deploy the Worker before publishing frontend changes that require new Worker endpoints.
+
+When the owner enters a valid video link, the front end sends the video ID to the Worker. The Worker checks YouTube's public player metadata and returns only caption availability. A consent page, network error, or incomplete response produces an unknown result. The Windows runner always checks for eligible captions before starting Whisper.
+
+Wrangler applies the `RequestDispatch` Durable Object migration. The object reserves each request ID for up to 48 hours and stores no submitted URL or prompt. On an ambiguous dispatch failure, the reservation prevents a repeat dispatch while the original request is checked in private Actions. The browser remembers only the most recent opaque request ID and expiration. After owner sign-in it exchanges that reference for fresh tracking and cancellation tokens.
+
+For an end-to-end rollout check, use a short captioned video in the current runner configuration. Confirm queued and running milestones, completion, and a playable emailed MP3. Verify that refreshing and signing in restores tracking. Use a separate queued request to verify cancellation.

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createPrivateKey, webcrypto } from "node:crypto";
-import { canonicalizeYouTubeUrl, createSessionToken, handleRequest } from "../src/index.js";
+import { canonicalizeYouTubeUrl, captionAvailability, createSessionToken, handleRequest, RequestDispatch } from "../src/index.js";
 
 if (!globalThis.crypto) globalThis.crypto = webcrypto;
 
@@ -17,6 +17,53 @@ const baseEnv = {
   GITHUB_APP_INSTALLATION_ID: "67890",
   SESSION_SIGNING_SECRET: "test-session-signing-secret-32-bytes-minimum",
 };
+
+function memoryLibraryDb() {
+  const videos = new Map();
+  const keywords = new Map();
+  return {
+    prepare(sql) {
+      let values = [];
+      return {
+        sql,
+        bind(...bound) { values = bound; this.values = values; return this; },
+        async all() {
+          if (sql.includes("FROM library_keywords")) {
+            return { results: [...keywords.values()].sort((a, b) => a.normalized.localeCompare(b.normalized)) };
+          }
+          if (sql.includes("FROM summaries")) {
+            const [limit, offset] = values;
+            const rows = [...videos.values()].sort((a, b) => b.summarized_at.localeCompare(a.summarized_at));
+            return { results: rows.slice(offset, offset + limit).map(({ summaries_json, ...row }) => row) };
+          }
+          return { results: [] };
+        },
+        async first() {
+          if (sql.includes("COUNT(*)")) return { total: videos.size };
+          if (sql.includes("WHERE video_id =")) {
+            const row = videos.get(values[0]);
+            return row ? { ...row } : null;
+          }
+          return null;
+        },
+      };
+    },
+    async batch(statements) {
+      for (const statement of statements) {
+        const values = statement.values;
+        if (statement.sql.startsWith("INSERT INTO summaries")) {
+          videos.set(values[0], {
+            video_id: values[0], title: values[1], video_url: values[2], summarized_at: values[3],
+            output_language: values[4], summaries_json: values[5], keywords_json: values[6], updated_at: values[7],
+          });
+        } else if (statement.sql.startsWith("INSERT OR IGNORE INTO library_keywords")) {
+          if (!keywords.has(values[0])) keywords.set(values[0], { normalized: values[0], keyword: values[1] });
+        }
+      }
+      return [];
+    },
+  };
+}
 
 test("canonicalizes supported one-video URLs and strips query parameters", () => {
   assert.equal(
@@ -67,6 +114,11 @@ test("private prompt catalogue and request status require an approved origin and
     headers: { Origin: "https://attacker.example", Authorization: "Bearer invalid" },
   }), baseEnv);
   assert.equal(wrongOrigin.status, 401);
+
+  const privateLibrary = await handleRequest(new Request("https://bridge.workers.dev/api/library", {
+    headers: { Origin: baseEnv.PAGES_ORIGIN },
+  }), { ...baseEnv, SUMMARY_DB: memoryLibraryDb() });
+  assert.equal(privateLibrary.status, 401);
 });
 
 test("CORS preflight permits only the Pages origin and dispatch headers", async () => {
@@ -101,6 +153,16 @@ test("CORS preflight permits only the Pages origin and dispatch headers", async 
     },
   }), baseEnv);
   assert.equal(cancelOptions.status, 204);
+
+  const libraryOptions = await handleRequest(new Request("https://bridge.workers.dev/api/library/keywords", {
+    method: "OPTIONS",
+    headers: {
+      Origin: baseEnv.PAGES_ORIGIN,
+      "Access-Control-Request-Method": "GET",
+      "Access-Control-Request-Headers": "authorization",
+    },
+  }), baseEnv);
+  assert.equal(libraryOptions.status, 204);
 
   const denied = await handleRequest(new Request("https://bridge.workers.dev/api/dispatch", {
     method: "OPTIONS",
@@ -264,6 +326,7 @@ test("owner dispatch rejects unsupported modes, formats, and prompt overrides", 
   const session = await createSessionToken("leweex95", "74991597", env);
   for (const body of [
     { youtube_url: "https://youtu.be/jNQXAC9IVRw", request_id: "0123456789abcdef0123456789abcdef", mode: "untrusted" },
+    { youtube_url: "https://youtu.be/jNQXAC9IVRw", request_id: "0123456789abcdef0123456789abcdef", output_language: "hu" },
     { youtube_url: "https://youtu.be/jNQXAC9IVRw", request_id: "0123456789abcdef0123456789abcdef", formats: ["detailed"] },
     { youtube_url: "https://youtu.be/jNQXAC9IVRw", request_id: "0123456789abcdef0123456789abcdef", prompt_overrides: { concise: "missing placeholders" } },
   ]) {
@@ -280,7 +343,7 @@ test("owner dispatch rejects unsupported modes, formats, and prompt overrides", 
   }
 });
 
-test("owner dispatch uses a short-lived session and a narrowly scoped installation token", async () => {
+async function verifyDispatch(dispatchStatus) {
   const generated = await crypto.subtle.generateKey(
     { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: Uint8Array.of(1, 0, 1), hash: "SHA-256" },
     true,
@@ -289,9 +352,24 @@ test("owner dispatch uses a short-lived session and a narrowly scoped installati
   const pkcs8 = Buffer.from(await crypto.subtle.exportKey("pkcs8", generated.privateKey));
   const der = createPrivateKey({ key: pkcs8, format: "der", type: "pkcs8" })
     .export({ format: "pem", type: "pkcs1" });
+  const records = new Map();
+  const storage = {
+    get: (key) => records.get(key),
+    put: (key, value) => records.set(key, value),
+    setAlarm: () => {},
+    deleteAll: () => records.clear(),
+    transaction: (callback) => callback(storage),
+  };
+  const dispatchRecord = new RequestDispatch({ storage });
   const env = {
     ...baseEnv,
     GITHUB_APP_PRIVATE_KEY: der.toString(),
+    REQUEST_DISPATCH: {
+      idFromName: (id) => id,
+      get: () => ({ fetch: (url, init) => dispatchRecord.fetch(new Request(url, init)) }),
+    },
+
+    SUMMARY_DB: memoryLibraryDb(),
   };
   const session = await createSessionToken("leweex95", "74991597", env);
   const calls = [];
@@ -312,7 +390,9 @@ test("owner dispatch uses a short-lived session and a narrowly scoped installati
       return Response.json({ token: "temporary-installation-token" }, { status: 201 });
     }
     if (url.endsWith("/actions/workflows/summarize.yml/dispatches")) {
-      return new Response(null, { status: 204 });
+      return dispatchStatus === 200
+        ? Response.json({ workflow_run_id: 123 })
+        : new Response(null, { status: 204 });
     }
     if (url.endsWith("/actions/runs/123/cancel")) return new Response(null, { status: 202 });
     if (url.includes("/contents/prompts/")) {
@@ -346,10 +426,14 @@ test("owner dispatch uses a short-lived session and a narrowly scoped installati
         youtube_url: "https://youtu.be/jNQXAC9IVRw?si=private-tracker",
         request_id: "0123456789abcdef0123456789abcdef",
         mode: "chunked",
+        output_language: "es",
+        tts_engine: "edge",
+        stt_engine: "local-tiny",
         formats: ["concise", "detailed"],
         prompt_overrides: { concise: "Summary in {output_language}: {transcript}" },
       }),
     });
+    const retry = request.clone();
     const response = await handleRequest(request, env);
     assert.equal(response.status, 202);
     const result = await response.json();
@@ -373,10 +457,52 @@ test("owner dispatch uses a short-lived session and a narrowly scoped installati
     assert.equal(dispatch.inputs.request_id, "0123456789abcdef0123456789abcdef");
     assert.match(dispatch.inputs.status_token, /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
     assert.equal(dispatch.inputs.summary_mode, "chunked");
+    assert.equal(dispatch.inputs.output_language, "es");
+    assert.equal(dispatch.inputs.speech_engines, "edge:local-tiny");
+    assert.deepEqual(JSON.parse(dispatch.inputs.existing_keywords), []);
+    assert.match(dispatch.inputs.archive_token, /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
+    assert.equal(Object.hasOwn(result, "archive_token"), false);
     assert.equal(dispatch.inputs.summary_formats, "concise,detailed");
     assert.deepEqual(JSON.parse(dispatch.inputs.prompt_overrides), {
       concise: "Summary in {output_language}: {transcript}",
     });
+
+    const archiveResponse = await handleRequest(new Request("https://bridge.workers.dev/api/library/record", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${dispatch.inputs.archive_token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        request_id: "0123456789abcdef0123456789abcdef",
+        video_id: "jNQXAC9IVRw",
+        title: "First video",
+        url: "https://www.youtube.com/watch?v=jNQXAC9IVRw",
+        output_language: "en-US",
+        summaries: { concise: "A private summary." },
+        keywords: ["History", " history ", "Ancient history"],
+      }),
+    }), env);
+    assert.equal(archiveResponse.status, 201);
+    assert.deepEqual((await archiveResponse.json()).keywords, ["History", "Ancient history"]);
+
+    const privateList = await handleRequest(new Request("https://bridge.workers.dev/api/library", {
+      headers: { Origin: env.PAGES_ORIGIN, Authorization: `Bearer ${session.token}` },
+    }), env);
+    assert.equal(privateList.status, 200);
+    assert.equal((await privateList.json()).items[0].title, "First video");
+
+    const privateVideo = await handleRequest(new Request("https://bridge.workers.dev/api/library/video/jNQXAC9IVRw", {
+      headers: { Origin: env.PAGES_ORIGIN, Authorization: `Bearer ${session.token}` },
+    }), env);
+    assert.equal(privateVideo.status, 200);
+    assert.deepEqual((await privateVideo.json()).item.summaries, { concise: "A private summary." });
+
+    const privateKeywords = await handleRequest(new Request("https://bridge.workers.dev/api/library/keywords", {
+      headers: { Origin: env.PAGES_ORIGIN, Authorization: `Bearer ${session.token}` },
+    }), env);
+    assert.equal(privateKeywords.status, 200);
+    assert.deepEqual((await privateKeywords.json()).keywords, ["Ancient history", "History"]);
 
     const cancelResponse = await handleRequest(new Request(
       "https://bridge.workers.dev/api/cancel/0123456789abcdef0123456789abcdef",
@@ -438,6 +564,16 @@ test("owner dispatch uses a short-lived session and a narrowly scoped installati
     assert.equal(status.status, 200);
     assert.equal(statusResult.state, "running");
     assert.equal(statusResult.message, "Summary generated");
+    const recovered = await handleRequest(new Request(
+      `https://bridge.workers.dev/api/request/${result.request_id}`,
+      { headers: { Origin: env.PAGES_ORIGIN, Authorization: `Bearer ${session.token}` } },
+    ), env);
+    assert.equal(recovered.status, 200);
+    assert.equal((await recovered.json()).request_id, result.request_id);
+    const replay = await handleRequest(retry, env);
+    assert.equal(replay.status, 202);
+    assert.equal(calls.filter(({ url }) => url.endsWith("/dispatches")).length, 1);
+
     assert.deepEqual(statusResult.events.map((event) => event.message), ["Summary generated"]);
 
     runRecord.status = "completed";
@@ -468,6 +604,51 @@ test("owner dispatch uses a short-lived session and a narrowly scoped installati
       { actions: "read", statuses: "read" },
       { contents: "read" },
     ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
+for (const status of [200, 204]) {
+  test(`owner dispatch accepts GitHub HTTP ${status} with a narrowly scoped installation token`, () => verifyDispatch(status));
+}
+
+test("caption probe distinguishes tracks, a playable video without tracks, and unknown", () => {
+  const videoId = "jNQXAC9IVRw";
+  const player = {
+    videoDetails: { videoId, title: 'A quoted "brace }" title' },
+    playabilityStatus: { status: "OK" },
+    streamingData: { formats: [{}] },
+  };
+  const page = (data) => `<script>var ytInitialPlayerResponse = ${JSON.stringify(data)};</script>`;
+  assert.equal(captionAvailability(page({
+    ...player, captions: { playerCaptionsTracklistRenderer: { captionTracks: [{ baseUrl: "https://youtube.com/captions" }] } },
+  }), videoId), "available");
+  assert.equal(captionAvailability(page(player), videoId), "unavailable");
+  assert.equal(captionAvailability(page({ ...player, streamingData: undefined }), videoId), "unknown");
+  assert.equal(captionAvailability(page({ ...player, playabilityStatus: { status: "LOGIN_REQUIRED" } }), videoId), "unknown");
+  assert.equal(captionAvailability(page(player), "dQw4w9WgXcQ"), "unknown");
+  assert.equal(captionAvailability("<p>Consent required</p>", videoId), "unknown");
+});
+
+test("caption lookup requires an owner session and only returns availability", async () => {
+  const session = await createSessionToken("leweex95", "74991597", baseEnv);
+  const videoId = "jNQXAC9IVRw";
+  const request = (token, video_id) => new Request("https://bridge.workers.dev/api/captions", {
+    method: "POST",
+    headers: { Origin: baseEnv.PAGES_ORIGIN, Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ video_id }),
+  });
+  assert.equal((await handleRequest(request("invalid", videoId), baseEnv)).status, 401);
+  assert.equal((await handleRequest(request(session.token, "http://example.test/"), baseEnv)).status, 400);
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    assert.equal(url, `https://www.youtube.com/watch?v=${videoId}&hl=en`);
+    return new Response("Consent required");
+  };
+  try {
+    const response = await handleRequest(request(session.token, videoId), baseEnv);
+    assert.deepEqual(await response.json(), { ok: true, availability: "unknown" });
   } finally {
     globalThis.fetch = originalFetch;
   }

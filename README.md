@@ -1,19 +1,11 @@
 # YouTube Summary Desk
 
-Public GitHub Pages landing page for the private YouTube summarizer. The site is static and contains no credentials or processing code.
+GitHub Pages serves the owner-only submission interface for the private YouTube summarizer. Sign in with the configured GitHub account to submit a video, follow its progress, or cancel its private Actions run. The Windows runner processes requests and emails the results.
 
-## Deploy with GitHub Pages
+## Where to make changes
 
-The `Deploy GitHub Pages` workflow publishes the site from the `main` branch. In repository settings, set **Pages → Build and deployment → Source** to **GitHub Actions**. The first deployment runs on push to `main`.
+- Edit the frontend and its source tests in [`youtubesum/public-site`](https://github.com/leweex95/youtubesum/tree/main/public-site). The private repository's publish workflow syncs the six HTML, CSS, and JavaScript files to this repository. GitHub Pages deploys the synced files from `main` via GitHub Actions.
+- Edit the Cloudflare Worker in [`worker/`](worker/). Changes to the Worker on `main` deploy through GitHub Actions after the [one-time Cloudflare setup](worker/SETUP.md#automatic-production-deployment). The Worker verifies the owner and dispatches work using a repository-scoped GitHub App installation token.
+- Edit processing and runner configuration in [`youtubesum`](https://github.com/leweex95/youtubesum). The runner needs an awake Windows PC and an interactive TextGenHub session.
 
-## Request flow
-
-The page is a static frontend. Once configured, it signs the owner in with GitHub and submits one YouTube URL to the Cloudflare Worker in `worker/`. The Worker verifies the allow-listed GitHub account and uses a narrowly scoped GitHub App installation token to dispatch `workflow_dispatch` in the private processing repository. While the request is queued or running, the page can request cancellation of that specific workflow run. No GitHub access token, App private key, SMTP data, summaries, or transcripts are placed in this repository or returned to the browser. The browser receives only short-lived, request-scoped tokens held in memory.
-
-The form deliberately stays unavailable until `app.js` is configured with the deployed Worker URL and the complete authenticated dispatch flow is tested. See [`worker/SETUP.md`](worker/SETUP.md). Never place GitHub tokens, App private keys, Kaggle credentials, SMTP secrets, or private workflow results in this public repository.
-
-The Pages deployment uploads `index.html`, `how-it-works.html`, `styles.css`, and `app.js`; Worker source and setup files are not published as site assets. The request form remains disabled until the full sign-in-to-email flow is verified.
-
-## Related private processing repository
-
-The summarizer and self-hosted runner workflow live in [`leweex95/youtubesum`](https://github.com/leweex95/youtubesum), which is private. Processing requires the owner's Windows PC to be online and signed into the interactive account used by TextGenHub.
+The site receives coarse milestones and short-lived request credentials. This repository and the Pages deployment contain public configuration. GitHub App credentials and session signing secrets are configured in Cloudflare. Transcripts, summaries and SMTP credentials stay out of Pages.

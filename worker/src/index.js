@@ -3,6 +3,7 @@ const GITHUB_API = "https://api.github.com";
 const OWNER_ACTIONS_URL = "https://github.com/leweex95/youtubesum/actions/workflows/summarize.yml";
 const SESSION_SECONDS = 10 * 60;
 const MAX_BODY_BYTES = 24 * 1024;
+const MAX_LIBRARY_RECORD_BYTES = 900 * 1024;
 const PROMPT_FILES = Object.freeze({
   concise: "prompts/concise.md",
   detailed: "prompts/detailed.md",
@@ -34,6 +35,61 @@ export default {
   },
 };
 
+// A per-request object serializes dispatch attempts across Worker isolates.
+export class RequestDispatch {
+  constructor(state) {
+    this.storage = state.storage;
+  }
+
+  async fetch(request) {
+    if (request.method === "GET") {
+      return new Response(null, { status: await this.storage.get("reserved") ? 204 : 404 });
+    }
+    if (request.method === "DELETE") {
+      await this.storage.deleteAll();
+      return new Response(null, { status: 204 });
+    }
+    const acquired = await this.storage.transaction(async (storage) => {
+      if (await storage.get("reserved")) return false;
+      await storage.put("reserved", true);
+      await storage.setAlarm(Date.now() + 48 * 60 * 60 * 1000);
+      return true;
+    });
+    return new Response(null, { status: acquired ? 201 : 409 });
+  }
+
+  async alarm() {
+    await this.storage.deleteAll();
+  }
+}
+
+function dispatchRecord(env, requestId) {
+  return env.REQUEST_DISPATCH.get(env.REQUEST_DISPATCH.idFromName(requestId));
+}
+
+async function requestAccess(request, env, requestId) {
+  if (!isAllowedPagesOrigin(request, env) || !await hasOwnerSession(request, env)) {
+    return jsonResponse({ ok: false, error: "unauthorized" }, 401, request, env);
+  }
+  if (!/^[a-f0-9]{32}$/.test(requestId)) {
+    return jsonResponse({ ok: false, error: "invalid_request" }, 400, request, env);
+  }
+  const record = await dispatchRecord(env, requestId).fetch("https://dispatch.internal/");
+  if (record.status === 404) return jsonResponse({ ok: false, error: "not_found" }, 404, request, env);
+  if (!record.ok) throw new Error("dispatch_record_unavailable");
+  return requestAccessResponse(request, env, requestId, 200);
+}
+
+async function requestAccessResponse(request, env, requestId, status) {
+  return jsonResponse({
+    ok: true,
+    request_id: requestId,
+    status_token: await createStatusReadToken(requestId, env),
+    cancel_token: await createRequestCancelToken(requestId, env),
+    actions_url: OWNER_ACTIONS_URL,
+  }, status, request, env);
+}
+
 export async function handleRequest(request, env) {
   const url = new URL(request.url);
 
@@ -49,20 +105,45 @@ export async function handleRequest(request, env) {
     return finishOAuth(request, env);
   }
 
+  if (url.pathname === "/api/captions") {
+    if (request.method === "OPTIONS") return preflight(request, env);
+    if (request.method === "POST") return checkCaptions(request, env);
+  }
+
   if (url.pathname === "/api/dispatch" && request.method === "OPTIONS") {
     return preflight(request, env);
   }
 
-  if ((url.pathname === "/api/prompts" || url.pathname === "/api/status" || url.pathname.startsWith("/api/status/")) && request.method === "OPTIONS") {
+  if ((url.pathname === "/api/prompts" || url.pathname === "/api/status" || url.pathname.startsWith("/api/status/") || url.pathname === "/api/library" || url.pathname === "/api/library/keywords" || url.pathname.startsWith("/api/library/video/")) && request.method === "OPTIONS") {
     return preflight(request, env);
   }
 
-  if (url.pathname.startsWith("/api/cancel/") && request.method === "OPTIONS") {
+  if (url.pathname.startsWith("/api/request/") && request.method === "GET") {
+    return requestAccess(request, env, url.pathname.slice("/api/request/".length));
+  }
+
+  if ((url.pathname.startsWith("/api/request/") || url.pathname.startsWith("/api/cancel/")) && request.method === "OPTIONS") {
     return preflight(request, env);
   }
 
   if (url.pathname === "/api/prompts" && request.method === "GET") {
     return getPrompts(request, env);
+  }
+
+  if (url.pathname === "/api/library" && request.method === "GET") {
+    return getLibrary(request, env);
+  }
+
+  if (url.pathname === "/api/library/keywords" && request.method === "GET") {
+    return getLibraryKeywords(request, env);
+  }
+
+  if (url.pathname.startsWith("/api/library/video/") && request.method === "GET") {
+    return getLibraryVideo(request, env, url.pathname.slice("/api/library/video/".length));
+  }
+
+  if (url.pathname === "/api/library/record" && request.method === "POST") {
+    return saveLibraryRecord(request, env);
   }
 
   if (url.pathname === "/api/status" && request.method === "GET") {
@@ -220,6 +301,66 @@ async function finishOAuth(request, env) {
   return popupResponse({ ok: true, token: session.token, expiresAt: session.expiresAt }, env, clearStateCookie);
 }
 
+// YouTube's public watch page can omit player data when consent or sign-in is
+// required. Treat that as unknown so it cannot hide the fallback control.
+export function captionAvailability(html, videoId) {
+  const match = /\bytInitialPlayerResponse\s*=\s*(?=\{)/.exec(html);
+  if (!match) return "unknown";
+  const start = match.index + match[0].length;
+  let depth = 0;
+  let quoted = false;
+  let escaped = false;
+  for (let index = start; index < html.length; index++) {
+    const character = html[index];
+    if (quoted) {
+      if (escaped) escaped = false;
+      else if (character === "\u005c") escaped = true;
+      else if (character === '"') quoted = false;
+    } else if (character === '"') {
+      quoted = true;
+    } else if (character === "{") {
+      depth++;
+    } else if (character === "}" && --depth === 0) {
+      try {
+        const player = JSON.parse(html.slice(start, index + 1));
+        if (player.videoDetails?.videoId !== videoId || player.playabilityStatus?.status !== "OK") return "unknown";
+        const tracks = player.captions?.playerCaptionsTracklistRenderer?.captionTracks;
+        if (Array.isArray(tracks) && tracks.some((track) => typeof track?.baseUrl === "string" && track.baseUrl)) return "available";
+        if (!player.streamingData?.formats?.length && !player.streamingData?.adaptiveFormats?.length) return "unknown";
+        return player.captions && !Array.isArray(tracks) ? "unknown" : "unavailable";
+      } catch {
+        return "unknown";
+      }
+    }
+  }
+  return "unknown";
+}
+
+async function checkCaptions(request, env) {
+  if (!isAllowedPagesOrigin(request, env) || !await hasOwnerSession(request, env)) {
+    return jsonResponse({ ok: false, error: "unauthorized" }, 401, request, env);
+  }
+  const body = await readJsonLimited(request).catch(() => null);
+  const videoId = body?.video_id;
+  if (typeof videoId !== "string" || !/^[A-Za-z0-9_-]{11}$/.test(videoId)) {
+    return jsonResponse({ ok: false, error: "invalid_request" }, 400, request, env);
+  }
+  let availability = "unknown";
+  try {
+    const url = new URL("https://www.youtube.com/watch");
+    url.searchParams.set("v", videoId);
+    url.searchParams.set("hl", "en");
+    const upstream = await fetch(url.href, {
+      redirect: "error", signal: AbortSignal.timeout(5000),
+      headers: { "Accept": "text/html", "Accept-Language": "en-US,en;q=0.8" },
+    });
+    if (upstream.ok) availability = captionAvailability(await upstream.text(), videoId);
+  } catch {
+    // The Windows runner still checks captions before considering transcription.
+  }
+  return jsonResponse({ ok: true, availability }, 200, request, env);
+}
+
 async function dispatchWorkflow(request, env) {
   const origin = request.headers.get("Origin") || "";
   if (origin !== env.PAGES_ORIGIN) return jsonResponse({ ok: false, error: "origin_not_allowed" }, 403, request, env);
@@ -251,6 +392,19 @@ async function dispatchWorkflow(request, env) {
   if (typeof requestId !== "string" || !/^[a-f0-9]{32}$/.test(requestId)) {
     return jsonResponse({ ok: false, error: "invalid_request" }, 400, request, env);
   }
+  const language = body.output_language ?? "en";
+  if (!["en", "zh", "fr", "de", "it", "ja", "ko", "pt", "ru", "es"].includes(language)) {
+    return jsonResponse({ ok: false, error: "invalid_request" }, 400, request, env);
+  }
+  const tts = body.tts_engine;
+  const stt = body.stt_engine;
+  if ((tts !== undefined && !["qwen-kaggle", "edge"].includes(tts)) ||
+      (stt !== undefined && !["disabled", "local-small", "local-tiny"].includes(stt))) {
+    return jsonResponse({ ok: false, error: "invalid_request" }, 400, request, env);
+  }
+  const speechEngines = tts !== undefined || stt !== undefined
+    ? { speech_engines: `${tts ?? "qwen-kaggle"}:${stt ?? "disabled"}` }
+    : {};
   const mode = body.mode ?? "auto";
   if (!["auto", "single", "chunked"].includes(mode)) {
     return jsonResponse({ ok: false, error: "invalid_request" }, 400, request, env);
@@ -271,9 +425,20 @@ async function dispatchWorkflow(request, env) {
     return jsonResponse({ ok: false, error: "invalid_request" }, 400, request, env);
   }
 
+  const record = dispatchRecord(env, requestId);
+  const existing = await record.fetch("https://dispatch.internal/");
+  if (existing.ok) return requestAccessResponse(request, env, requestId, 202);
+  if (existing.status !== 404) throw new Error("dispatch_record_unavailable");
   const installationToken = await createInstallationToken(env);
   const progressToken = await createProgressToken(requestId, env);
-  const cancelToken = await createRequestCancelToken(requestId, env);
+  const videoId = new URL(youtubeUrl).searchParams.get("v");
+  const archiveToken = await createArchiveWriteToken(requestId, videoId, env);
+  // Keep the workflow input and TextGenHub prompt bounded while still giving
+  // the agent a broad vocabulary of reusable dashboard tags.
+  const existingKeywords = (await listLibraryKeywords(env)).slice(0, 250);
+  const reservation = await record.fetch("https://dispatch.internal/", { method: "POST" });
+  if (reservation.status === 409) return requestAccessResponse(request, env, requestId, 202);
+  if (reservation.status !== 201) throw new Error("dispatch_reservation_unavailable");
   const repo = `${env.REPOSITORY_OWNER}/${env.REPOSITORY_NAME}`;
   const dispatchResponse = await fetch(`${GITHUB_API}/repos/${repo}/actions/workflows/${encodeURIComponent(env.WORKFLOW_FILE)}/dispatches`, {
     method: "POST",
@@ -284,24 +449,35 @@ async function dispatchWorkflow(request, env) {
         youtube_url: youtubeUrl,
         request_id: requestId,
         status_token: progressToken,
+        archive_token: archiveToken,
         summary_mode: mode,
+        output_language: language,
+        ...speechEngines,
         summary_formats: formats.join(","),
+        existing_keywords: JSON.stringify(existingKeywords),
         prompt_overrides: JSON.stringify(promptOverrides),
       },
     }),
   });
-  if (dispatchResponse.status !== 204) {
-    return jsonResponse({ ok: false, error: "workflow_dispatch_failed" }, 502, request, env);
+  if (!dispatchResponse.ok) {
+    // Definitive validation and authorization errors mean no run was created.
+    if ([400, 401, 403, 404, 422, 429].includes(dispatchResponse.status)) {
+      await record.fetch("https://dispatch.internal/", { method: "DELETE" });
+    }
+    const errors = {
+      400: "workflow_dispatch_invalid",
+      401: "workflow_dispatch_unauthenticated",
+      403: "workflow_dispatch_forbidden",
+      404: "workflow_dispatch_not_found",
+      422: "workflow_dispatch_invalid",
+      429: "workflow_dispatch_rate_limited",
+    };
+    return jsonResponse({
+      ok: false, error: errors[dispatchResponse.status] || "workflow_dispatch_failed",
+    }, 502, request, env);
   }
 
-  const statusReadToken = await createStatusReadToken(requestId, env);
-  return jsonResponse({
-    ok: true,
-    request_id: requestId,
-    status_token: statusReadToken,
-    cancel_token: cancelToken,
-    actions_url: OWNER_ACTIONS_URL,
-  }, 202, request, env);
+  return requestAccessResponse(request, env, requestId, 202);
 }
 
 async function cancelWorkflow(request, env, requestId) {
@@ -398,6 +574,162 @@ async function getPrompts(request, env) {
   return jsonResponse({ ok: true, prompts }, 200, request, env);
 }
 
+async function getLibrary(request, env) {
+  if (!isAllowedPagesOrigin(request, env) || !(await hasOwnerSession(request, env))) {
+    return jsonResponse({ ok: false, error: "unauthorized" }, 401, request, env);
+  }
+  if (!env.SUMMARY_DB) return jsonResponse({ ok: false, error: "library_unavailable" }, 503, request, env);
+  const url = new URL(request.url);
+  const offset = Number(url.searchParams.get("offset") || "0");
+  const limit = Number(url.searchParams.get("limit") || "50");
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset > 100_000 ||
+      !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+    return jsonResponse({ ok: false, error: "invalid_request" }, 400, request, env);
+  }
+  const [rows, count] = await Promise.all([
+    env.SUMMARY_DB.prepare(
+      "SELECT video_id, title, video_url, summarized_at, output_language, keywords_json FROM summaries ORDER BY summarized_at DESC LIMIT ? OFFSET ?",
+    ).bind(limit, offset).all(),
+    env.SUMMARY_DB.prepare("SELECT COUNT(*) AS total FROM summaries").first(),
+  ]);
+  const items = (rows.results || []).map((row) => ({
+    video_id: row.video_id,
+    title: row.title,
+    url: row.video_url,
+    summarized_at: row.summarized_at,
+    output_language: row.output_language,
+    keywords: parseJsonArray(row.keywords_json),
+  }));
+  const total = Number(count?.total || 0);
+  return jsonResponse({ ok: true, items, total, next_offset: offset + items.length < total ? offset + items.length : null }, 200, request, env);
+}
+
+async function getLibraryKeywords(request, env) {
+  if (!isAllowedPagesOrigin(request, env) || !(await hasOwnerSession(request, env))) {
+    return jsonResponse({ ok: false, error: "unauthorized" }, 401, request, env);
+  }
+  try {
+    return jsonResponse({ ok: true, keywords: await listLibraryKeywords(env) }, 200, request, env);
+  } catch {
+    return jsonResponse({ ok: false, error: "library_unavailable" }, 503, request, env);
+  }
+}
+
+async function getLibraryVideo(request, env, videoId) {
+  if (!isAllowedPagesOrigin(request, env) || !(await hasOwnerSession(request, env))) {
+    return jsonResponse({ ok: false, error: "unauthorized" }, 401, request, env);
+  }
+  if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) {
+    return jsonResponse({ ok: false, error: "invalid_request" }, 400, request, env);
+  }
+  if (!env.SUMMARY_DB) return jsonResponse({ ok: false, error: "library_unavailable" }, 503, request, env);
+  const row = await env.SUMMARY_DB.prepare(
+    "SELECT video_id, title, video_url, summarized_at, output_language, summaries_json, keywords_json FROM summaries WHERE video_id = ?",
+  ).bind(videoId).first();
+  if (!row) return jsonResponse({ ok: false, error: "not_found" }, 404, request, env);
+  return jsonResponse({
+    ok: true,
+    item: {
+      video_id: row.video_id,
+      title: row.title,
+      url: row.video_url,
+      summarized_at: row.summarized_at,
+      output_language: row.output_language,
+      summaries: parseJsonObject(row.summaries_json),
+      keywords: parseJsonArray(row.keywords_json),
+    },
+  }, 200, request, env);
+}
+
+async function saveLibraryRecord(request, env) {
+  const authorization = request.headers.get("Authorization") || "";
+  const bearer = /^Bearer ([A-Za-z0-9_.-]{20,4096})$/.exec(authorization);
+  if (request.headers.has("Origin") || !bearer) {
+    return jsonResponse({ ok: false, error: "unauthorized" }, 401, request, env);
+  }
+  let body;
+  try {
+    body = await readJsonLimited(request, MAX_LIBRARY_RECORD_BYTES);
+  } catch {
+    return jsonResponse({ ok: false, error: "invalid_request" }, 400, request, env);
+  }
+  if (!/^[a-f0-9]{32}$/.test(body.request_id || "") ||
+      !(await verifyArchiveWriteToken(bearer[1], body.request_id, body.video_id, env))) {
+    return jsonResponse({ ok: false, error: "unauthorized" }, 401, request, env);
+  }
+  if (!env.SUMMARY_DB) return jsonResponse({ ok: false, error: "library_unavailable" }, 503, request, env);
+
+  let canonicalUrl;
+  try {
+    canonicalUrl = canonicalizeYouTubeUrl(body.url);
+  } catch {
+    return jsonResponse({ ok: false, error: "invalid_record" }, 400, request, env);
+  }
+  const videoId = new URL(canonicalUrl).searchParams.get("v");
+  if (body.video_id !== videoId || typeof body.title !== "string" || !body.title.trim() || body.title.length > 1000 ||
+      typeof body.output_language !== "string" || !/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(body.output_language) ||
+      !body.summaries || typeof body.summaries !== "object" || Array.isArray(body.summaries) ||
+      Object.keys(body.summaries).some((name) => !["concise", "detailed", "key_takeaways", "critical"].includes(name)) ||
+      typeof body.summaries.concise !== "string" || !body.summaries.concise.trim() ||
+      Object.values(body.summaries).some((summary) => typeof summary !== "string" || summary.length > 200_000) ||
+      !Array.isArray(body.keywords) || body.keywords.length > 3) {
+    return jsonResponse({ ok: false, error: "invalid_record" }, 400, request, env);
+  }
+  const keywordRecords = normalizeKeywords(body.keywords);
+  const keywords = keywordRecords.map((item) => item.keyword);
+  const now = new Date().toISOString();
+  const statements = [
+    env.SUMMARY_DB.prepare(
+      "INSERT INTO summaries (video_id, title, video_url, summarized_at, output_language, summaries_json, keywords_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(video_id) DO UPDATE SET title=excluded.title, video_url=excluded.video_url, summarized_at=excluded.summarized_at, output_language=excluded.output_language, summaries_json=excluded.summaries_json, keywords_json=excluded.keywords_json, updated_at=excluded.updated_at",
+    ).bind(videoId, body.title.trim(), canonicalUrl, now, body.output_language, JSON.stringify(body.summaries), JSON.stringify(keywords), now),
+    ...keywordRecords.map(({ keyword, normalized }) => env.SUMMARY_DB.prepare(
+      "INSERT OR IGNORE INTO library_keywords (normalized, keyword) VALUES (?, ?)",
+    ).bind(normalized, keyword)),
+  ];
+  await env.SUMMARY_DB.batch(statements);
+  return jsonResponse({ ok: true, video_id: videoId, keywords }, 201, request, env);
+}
+
+async function listLibraryKeywords(env) {
+  if (!env.SUMMARY_DB) throw new Error("library_unavailable");
+  const result = await env.SUMMARY_DB.prepare(
+    "SELECT keyword FROM library_keywords ORDER BY normalized",
+  ).all();
+  return (result.results || []).map((row) => row.keyword);
+}
+
+function normalizeKeywords(values) {
+  const seen = new Set();
+  const result = [];
+  for (const value of values) {
+    if (typeof value !== "string") continue;
+    const keyword = value.normalize("NFKC").trim().replace(/\s+/g, " ");
+    const normalized = keyword.toLocaleLowerCase("en-US");
+    if (!keyword || keyword.length > 60 || /[\r\n\u0000-\u001f]/.test(keyword) || seen.has(normalized)) continue;
+    seen.add(normalized);
+    result.push({ keyword, normalized });
+  }
+  return result.slice(0, 3);
+}
+
+function parseJsonArray(value) {
+  try {
+    const parsed = JSON.parse(value || "[]");
+    return Array.isArray(parsed) ? parsed.filter((item) => typeof item === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function parseJsonObject(value) {
+  try {
+    const parsed = JSON.parse(value || "{}");
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 async function readRepositoryText(path, token, env) {
   const repo = `${env.REPOSITORY_OWNER}/${env.REPOSITORY_NAME}`;
   const url = new URL(`${GITHUB_API}/repos/${repo}/contents/${path}`);
@@ -426,7 +758,7 @@ async function getStatus(request, env, requestId = "") {
   const token = await createInstallationToken(env, { actions: "read", statuses: "read" });
   const run = await findRun(requestId, token, env);
   if (!run) {
-    return jsonResponse({ ok: true, request_id: requestId, state: "queued", message: "Request accepted; waiting for GitHub Actions." }, 200, request, env);
+    return jsonResponse({ ok: true, request_id: requestId, state: "queued", message: "Waiting for GitHub Actions to show this request. If it stays here, check private Actions." }, 200, request, env);
   }
   const statusUrl = `${GITHUB_API}/repos/${env.REPOSITORY_OWNER}/${env.REPOSITORY_NAME}/commits/${encodeURIComponent(run.head_sha)}/statuses?per_page=100`;
   const response = await fetch(statusUrl, { headers: githubHeaders(token) });
@@ -471,7 +803,7 @@ async function getStatus(request, env, requestId = "") {
     state,
     message,
     events,
-    actions_url: OWNER_ACTIONS_URL,
+    actions_url: `https://github.com/${env.REPOSITORY_OWNER}/${env.REPOSITORY_NAME}/actions/runs/${run.id}`,
     updated_at: latest?.updated_at || run.updated_at || run.created_at,
   }, 200, request, env);
 }
@@ -571,6 +903,16 @@ async function createRequestCancelToken(requestId, env, now = Date.now()) {
   return `${encoded}.${encodeBase64Url(await signHmac(encoded, env.SESSION_SIGNING_SECRET))}`;
 }
 
+async function createArchiveWriteToken(requestId, videoId, env, now = Date.now()) {
+  const encoded = encodeBase64Url(encoder.encode(JSON.stringify({
+    exp: Math.floor(now / 1000) + 48 * 60 * 60,
+    request_id: requestId,
+    scope: "archive:write",
+    video_id: videoId,
+  })));
+  return `${encoded}.${encodeBase64Url(await signHmac(encoded, env.SESSION_SIGNING_SECRET))}`;
+}
+
 async function verifyStatusReadToken(token, requestId, env, now = Date.now()) {
   if (!isConfiguredValue(env.SESSION_SIGNING_SECRET)) return false;
   const parts = typeof token === "string" ? token.split(".") : [];
@@ -622,6 +964,25 @@ async function verifyProgressToken(token, requestId, env, now = Date.now()) {
     );
     const payload = JSON.parse(new TextDecoder().decode(decodeBase64Url(parts[0])));
     return valid && payload.scope === "progress" && payload.request_id === requestId && Number.isInteger(payload.exp) && payload.exp > Math.floor(now / 1000);
+  } catch {
+    return false;
+  }
+}
+
+async function verifyArchiveWriteToken(token, requestId, videoId, env, now = Date.now()) {
+  if (!isConfiguredValue(env.SESSION_SIGNING_SECRET)) return false;
+  const parts = typeof token === "string" ? token.split(".") : [];
+  if (parts.length !== 2) return false;
+  try {
+    const valid = await crypto.subtle.verify(
+      "HMAC",
+      await crypto.subtle.importKey("raw", encoder.encode(env.SESSION_SIGNING_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]),
+      decodeBase64Url(parts[1]),
+      encoder.encode(parts[0]),
+    );
+    const payload = JSON.parse(new TextDecoder().decode(decodeBase64Url(parts[0])));
+    return valid && payload.scope === "archive:write" && payload.request_id === requestId && payload.video_id === videoId &&
+      Number.isInteger(payload.exp) && payload.exp > Math.floor(now / 1000);
   } catch {
     return false;
   }
@@ -687,9 +1048,9 @@ function isConfiguredValue(value) {
   return typeof value === "string" && value.trim().length > 0 && value !== "CONFIGURE_ME";
 }
 
-async function readJsonLimited(request) {
+async function readJsonLimited(request, maxBytes = MAX_BODY_BYTES) {
   const declaredLength = Number(request.headers.get("Content-Length") || "0");
-  if (declaredLength > MAX_BODY_BYTES) throw new Error("request_too_large");
+  if (declaredLength > maxBytes) throw new Error("request_too_large");
   if (!request.body) throw new Error("empty_request");
   const reader = request.body.getReader();
   const chunks = [];
@@ -698,7 +1059,7 @@ async function readJsonLimited(request) {
     const { done, value } = await reader.read();
     if (done) break;
     total += value.byteLength;
-    if (total > MAX_BODY_BYTES) {
+    if (total > maxBytes) {
       await reader.cancel();
       throw new Error("request_too_large");
     }
