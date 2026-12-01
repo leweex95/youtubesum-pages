@@ -5,7 +5,7 @@ GitHub Pages serves the owner-only submission interface for the private YouTube 
 ## Where to make changes
 
 - Edit the frontend and its source tests in [`youtubesum/public-site`](https://github.com/leweex95/youtubesum/tree/main/public-site). The private repository's publish workflow syncs the six HTML, CSS, and JavaScript files to this repository. GitHub Pages deploys the synced files from `main` via GitHub Actions.
-- Edit the Cloudflare Worker in [`worker/`](worker/). Deploy Worker changes separately using [the setup guide](worker/SETUP.md). The Worker verifies the owner and dispatches work using a repository-scoped GitHub App installation token.
+- Edit the Cloudflare Worker in [`worker/`](worker/). Changes to the Worker on `main` deploy through GitHub Actions after the [one-time Cloudflare setup](worker/SETUP.md#automatic-production-deployment). The Worker verifies the owner and dispatches work using a repository-scoped GitHub App installation token.
 - Edit processing and runner configuration in [`youtubesum`](https://github.com/leweex95/youtubesum). The runner needs an awake Windows PC and an interactive TextGenHub session.
 
 The site receives coarse milestones and short-lived request credentials. This repository and the Pages deployment contain public configuration. GitHub App credentials and session signing secrets are configured in Cloudflare. Transcripts, summaries and SMTP credentials stay out of Pages.

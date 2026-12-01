@@ -83,11 +83,17 @@ Keep `SUBMISSIONS_ENABLED` false until all end-to-end steps above pass. The priv
 - The prompt catalogue endpoint requires an owner session and reads only the seven allowlisted prompt files. Prompt edits are validated, passed only to that private run, and do not modify repository files.
 - Progress is limited to fixed milestone descriptions stored as private-repository commit statuses. No user URL, prompt text, transcript, summary, email address, or log content is included in those statuses.
 - The Worker has no endpoint for logs, artifacts, transcripts, summaries, SMTP configuration, or runner details.
-- Keep the public repository's workflows limited to Pages deployment from trusted `main`; do not add pull-request jobs that receive Cloudflare deployment secrets.
+- Keep production deployments on trusted `main`. Pull-request and feature-branch jobs must never receive the Cloudflare deployment credential.
+
+## Automatic production deployment
+
+In Cloudflare, create an API token using the **Edit Cloudflare Workers** template, scoped to the account that owns `youtubesum-submit`. In [this repository's GitHub Actions settings](https://github.com/leweex95/youtubesum-pages/settings/secrets/actions), save the token as the Actions secret `CLOUDFLARE_API_TOKEN` and save the Cloudflare account ID as the Actions variable `CLOUDFLARE_ACCOUNT_ID`.
+
+The [Deploy Cloudflare Worker workflow](../.github/workflows/worker.yml) runs after changes to `worker/` or the deployment workflow reach `main`. It can also be run manually from `main` in Actions. It tests and deploys the Worker, then checks the live health endpoint and caption preflight without submitting a video. Existing GitHub App and session secrets remain in Cloudflare.
 
 ## Rollout and request recovery
 
-Deploy the Worker before publishing the frontend that uses output-language selection, request recovery, and speech engine selection. Older frontend versions can keep submitting requests while the new Worker is deployed. Publish the matching private workflow and frontend together from `youtubesum`.
+For a coordinated release, put the matching workflow inputs on the private repository’s `main` before exposing new request fields to the deployed Worker. Deploy the Worker before publishing frontend changes that require new Worker endpoints.
 
 When the owner enters a valid video link, the front end sends the video ID to the Worker. The Worker checks YouTube's public player metadata and returns only caption availability. A consent page, network error, or incomplete response produces an unknown result. The Windows runner always checks for eligible captions before starting Whisper.
 
