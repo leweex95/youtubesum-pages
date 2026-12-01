@@ -115,9 +115,7 @@
     ttsSelect.disabled = speechControlsLocked;
     sttSelect.disabled = speechControlsLocked;
     sttControl.tabIndex = sttSelect.disabled ? 0 : -1;
-    if (busy || trackingJob) {
-      sttTooltip.textContent = "The fallback is locked while this request is in progress.";
-    } else if (!sessionToken) {
+    if (!sessionToken) {
       sttTooltip.textContent = "Sign in to choose a fallback.";
     } else {
       sttTooltip.textContent = captionState === "available"
@@ -188,7 +186,8 @@
     signInButton.hidden = true;
     signOutButton.hidden = false;
     input.disabled = !SUBMISSIONS_ENABLED;
-    redeployButton.hidden = false;
+    redeployButton.disabled = redeploying;
+    redeployButton.title = "Redeploy site";
     languageSelect.disabled = !SUBMISSIONS_ENABLED;
     formats.disabled = !SUBMISSIONS_ENABLED;
     submitButton.disabled = !SUBMISSIONS_ENABLED || busy || trackingJob;
@@ -206,6 +205,7 @@
   function clearSession(message = "Sign in with the owner’s GitHub account to submit a request.") {
     sessionToken = null;
     sessionExpiresAt = 0;
+    setFormLocked(trackingJob);
     updateRetryControls();
     speechControlsLocked = true;
     scheduleCaptionCheck();
@@ -213,7 +213,8 @@
     signInButton.hidden = false;
     signOutButton.hidden = true;
     input.disabled = true;
-    redeployButton.hidden = true;
+    redeployButton.disabled = true;
+    redeployButton.title = "Sign in to redeploy the site";
     document.getElementById("redeploy-feedback").hidden = true;
     languageSelect.disabled = true;
     formats.disabled = true;
@@ -350,7 +351,13 @@
     addProgress("Request accepted by GitHub Actions.", "pending");
   }
 
+  function setFormLocked(locked) {
+    form.inert = locked;
+    document.getElementById("form-lock-note").hidden = !locked;
+  }
+
   function setRequestControlsDisabled(disabled) {
+    setFormLocked(disabled && Boolean(sessionToken));
     const paused = !SUBMISSIONS_ENABLED;
     input.disabled = paused || disabled || !sessionToken;
     languageSelect.disabled = input.disabled;
@@ -459,6 +466,7 @@
     addProgress(message, state);
     setMessage(message, isSuccessful ? "success" : "error");
     if (sessionToken && Date.now() < sessionExpiresAt) setRequestControlsDisabled(false);
+    else setFormLocked(false);
   }
 
   async function pollStatus(requestId, readToken) {
@@ -772,7 +780,7 @@
       status.textContent = "Publish could not be confirmed. Check Publish Actions before retrying.";
     } finally {
       redeploying = false;
-      redeployButton.disabled = false;
+      redeployButton.disabled = !sessionToken;
     }
   });
   signInButton.addEventListener("click", startSignIn);

@@ -323,7 +323,19 @@ footer a:hover { color: var(--green); }
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
 
-.redeploy-button { min-height: 30px; padding: 4px 9px; font-size: 11px; }
+.redeploy-button {
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  min-height: 34px;
+  padding: 0;
+  border-radius: 50%;
+  font-size: 22px;
+  line-height: 1;
+}
+.redeploy-button:not(:disabled):hover { color: var(--green); border-color: var(--green); }
+#request-form[inert] { opacity: .66; }
+#form-lock-note { margin: 8px 0; }
 .redeploy-feedback { margin-block: 8px; text-align: end; font-size: 12px; }
 .redeploy-feedback a { color: var(--green); margin-inline-start: 6px; }
 .progress-panel[data-state="failed"] {
