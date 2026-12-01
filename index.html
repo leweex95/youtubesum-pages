@@ -24,7 +24,7 @@
             <a href="how-it-works.html">How it works</a>
             <a class="github-link" href="https://github.com/leweex95/youtubesum-pages" target="_blank" rel="noreferrer">Public site code <span aria-hidden="true">↗</span></a>
           </nav>
-          <span class="site-updated"><span class="site-updated-label">LAST REFRESH</span><time id="site-refreshed" datetime="2026-12-01T00:05:17Z">Dec 1, 2026 at 00:05 UTC</time></span>
+          <span class="site-updated"><span class="site-updated-label">LAST REFRESH</span><time id="site-refreshed" datetime="2026-12-01T08:58:54Z">Dec 1, 2026 at 08:58 UTC</time></span>
           <label class="theme-picker"><span class="sr-only">Color theme</span><select id="theme-select" aria-label="Color theme"><option value="night">Night</option><option value="sage">Sage</option><option value="paper">Paper</option></select></label>
         </div>
       </header>
@@ -86,11 +86,30 @@
               <div id="stt-control" class="stt-control" tabindex="-1" aria-describedby="stt-tooltip">
                 <select id="stt-engine" name="stt_engine" aria-describedby="stt-tooltip" disabled>
                   <option value="disabled">Off · captions only</option>
-                  <option value="local-small">Whisper Small · local</option>
-                  <option value="local-tiny">Whisper Tiny · local</option>
+                  <optgroup label="Local Whisper · Windows runner">
+                    <option value="local-small">Whisper Small</option>
+                    <option value="local-tiny">Whisper Tiny</option>
+                  </optgroup>
+                  <optgroup label="Kaggle Whisper · remote GPU">
+                    <option value="kaggle-tiny">Whisper Tiny</option>
+                    <option value="kaggle-tiny.en">Whisper Tiny · English only</option>
+                    <option value="kaggle-base">Whisper Base</option>
+                    <option value="kaggle-base.en">Whisper Base · English only</option>
+                    <option value="kaggle-small">Whisper Small</option>
+                    <option value="kaggle-small.en">Whisper Small · English only</option>
+                    <option value="kaggle-medium">Whisper Medium</option>
+                    <option value="kaggle-medium.en">Whisper Medium · English only</option>
+                    <option value="kaggle-large-v1">Whisper Large v1</option>
+                    <option value="kaggle-large-v2">Whisper Large v2</option>
+                    <option value="kaggle-large-v3">Whisper Large v3</option>
+                    <option value="kaggle-large-v3-turbo">Whisper Large v3 Turbo</option>
+                    <option value="kaggle-turbo">Whisper Turbo (model alias)</option>
+                    <option value="kaggle-distil-large-v3">Whisper Distil Large v3</option>
+                  </optgroup>
                 </select>
                 <span id="stt-tooltip" role="tooltip">Sign in and enter a YouTube video link.</span>
               </div>
+              <p class="option-help">Kaggle transcription uploads audio to a private Kaggle dataset if the fallback runs.</p>
               <p id="caption-status" class="option-help" role="status"></p>
               <fieldset id="summary-formats" disabled>
                 <legend>Summary formats</legend>
