@@ -20,7 +20,7 @@
   const sttControl = document.getElementById("stt-control");
   const sttTooltip = document.getElementById("stt-tooltip");
   const captionStatus = document.getElementById("caption-status");
-  const modeSelect = document.getElementById("summary-mode");
+  const redeployButton = document.getElementById("redeploy-site");
   const formats = document.getElementById("summary-formats");
   const promptEditor = document.getElementById("prompt-editor");
   const promptList = document.getElementById("prompt-list");
@@ -43,6 +43,11 @@
   let authPopup = null;
   let popupMonitor = null;
   let busy = false;
+  let redeploying = false;
+  let elapsedTimer = null;
+  let startedAt = null;
+  // Reference from one successful Actions run, including queue time.
+  const referenceSeconds = 8 * 60 + 35;
   let trackingJob = false;
   let cancelToken = null;
   let activeStatusToken = null;
@@ -68,7 +73,7 @@
   }
 
   function rememberRequest(requestId, fingerprint = rememberedRequest?.fingerprint, accepted = false) {
-    rememberedRequest = requestId ? { id: requestId, expires: Date.now() + requestLifetime, fingerprint, accepted } : null;
+    rememberedRequest = requestId ? { id: requestId, expires: Date.now() + requestLifetime, fingerprint, accepted, startedAt: startedAt ?? rememberedRequest?.startedAt ?? Date.now() } : null;
     updateRetryControls();
     try {
       if (rememberedRequest) window.localStorage.setItem(requestStorageKey, JSON.stringify(rememberedRequest));
@@ -110,11 +115,15 @@
     ttsSelect.disabled = speechControlsLocked;
     sttSelect.disabled = speechControlsLocked;
     sttControl.tabIndex = sttSelect.disabled ? 0 : -1;
-    sttTooltip.textContent = captionState === "available"
-      ? "This video has YouTube captions. A selected Whisper fallback only runs if the runner can’t use them."
-      : speechControlsLocked
-        ? "Sign in and enter a YouTube video link to choose a fallback."
-        : "Whisper runs only if the Windows runner can’t use captions.";
+    if (busy || trackingJob) {
+      sttTooltip.textContent = "The fallback is locked while this request is in progress.";
+    } else if (!sessionToken) {
+      sttTooltip.textContent = "Sign in to choose a fallback.";
+    } else {
+      sttTooltip.textContent = captionState === "available"
+        ? "This video has YouTube captions. Whisper only runs if the runner can’t use them."
+        : "Whisper only runs if the Windows runner can’t use captions.";
+    }
   }
 
   function cancelCaptionCheck() {
@@ -179,7 +188,7 @@
     signInButton.hidden = true;
     signOutButton.hidden = false;
     input.disabled = !SUBMISSIONS_ENABLED;
-    modeSelect.disabled = !SUBMISSIONS_ENABLED;
+    redeployButton.hidden = false;
     languageSelect.disabled = !SUBMISSIONS_ENABLED;
     formats.disabled = !SUBMISSIONS_ENABLED;
     submitButton.disabled = !SUBMISSIONS_ENABLED || busy || trackingJob;
@@ -204,7 +213,8 @@
     signInButton.hidden = false;
     signOutButton.hidden = true;
     input.disabled = true;
-    modeSelect.disabled = true;
+    redeployButton.hidden = true;
+    document.getElementById("redeploy-feedback").hidden = true;
     languageSelect.disabled = true;
     formats.disabled = true;
     submitButton.disabled = true;
@@ -300,7 +310,34 @@
     }, 500);
   }
 
+  function renderElapsed(finalState) {
+    if (startedAt === null) return;
+    const timing = document.getElementById("progress-timing");
+    const elapsed = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+    const format = (seconds) => `${Math.floor(seconds / 60)} min ${String(seconds % 60).padStart(2, "0")} sec`;
+    timing.hidden = false;
+    document.getElementById("elapsed-time").textContent = `${format(elapsed)} elapsed`;
+    const estimate = document.getElementById("time-estimate");
+    const bar = document.getElementById("time-progress");
+    estimate.hidden = Boolean(finalState);
+    bar.hidden = Boolean(finalState);
+    estimate.textContent = elapsed >= referenceSeconds
+      ? "Past the reference time (8 min 35 sec)"
+      : "Reference time: 8 min 35 sec (one prior run)";
+    bar.value = Math.min(99, elapsed / referenceSeconds * 100);
+    if (!finalState) elapsedTimer = window.setTimeout(renderElapsed, 1000);
+  }
+
+  function stopElapsed(state) {
+    window.clearTimeout(elapsedTimer);
+    renderElapsed(state);
+    startedAt = null;
+  }
+
   function showAccepted() {
+    window.clearTimeout(elapsedTimer);
+    renderElapsed();
+    progressPanel.dataset.state = "running";
     setMessage("Request accepted. Waiting for the private Windows runner; an offline queued job may expire after about 24 hours.", "success");
     setBadge("REQUEST QUEUED", "ready");
     progressPanel.hidden = false;
@@ -316,9 +353,8 @@
   function setRequestControlsDisabled(disabled) {
     const paused = !SUBMISSIONS_ENABLED;
     input.disabled = paused || disabled || !sessionToken;
-    modeSelect.disabled = paused || disabled || !sessionToken;
-    languageSelect.disabled = modeSelect.disabled;
-    speechControlsLocked = modeSelect.disabled;
+    languageSelect.disabled = input.disabled;
+    speechControlsLocked = input.disabled;
     updateSpeechControls();
     formats.disabled = paused || disabled || !sessionToken;
     submitButton.disabled = paused || disabled || busy || trackingJob || !sessionToken;
@@ -395,7 +431,7 @@
   }
 
   function addProgress(message, state = "pending") {
-    const key = `${state}:${message}`;
+    const key = message.trim();
     if (seenProgress.has(key)) return;
     seenProgress.add(key);
     const item = document.createElement("li");
@@ -406,6 +442,8 @@
 
   function finishTracking(state, message) {
     trackingJob = false;
+    stopElapsed(state);
+    progressPanel.dataset.state = state;
     rememberRequest(null);
     cancellationRequested = false;
     cancelToken = null;
@@ -415,7 +453,7 @@
     cancelButton.hidden = true;
     cancelButton.disabled = false;
     cancelButton.textContent = "Cancel request";
-    progressTitle.textContent = state === "complete" ? "Request complete" : state === "cancelled" ? "Request cancelled" : "Request needs attention";
+    progressTitle.textContent = state === "complete" ? "Request complete" : state === "cancelled" ? "Request cancelled" : "Request failed";
     const isSuccessful = state === "complete" || state === "cancelled";
     setBadge(state === "complete" ? "COMPLETE" : state === "cancelled" ? "CANCELLED" : "FAILED", isSuccessful ? "ready" : "error");
     addProgress(message, state);
@@ -437,6 +475,8 @@
       if (activeRequestId !== requestId) return;
       if (response.status === 401) {
         trackingJob = false;
+        stopElapsed("expired");
+        progressPanel.dataset.state = "expired";
         activeRequestId = null;
         activeStatusToken = null;
         cancelToken = null;
@@ -524,13 +564,13 @@
     const promptOverrides = {};
     for (const textarea of promptList.querySelectorAll("textarea[data-preset]")) {
       const name = textarea.dataset.preset;
-      const applicable = selectedFormats.includes(name) || (name.startsWith("system:") && modeSelect.value !== "single");
+      const applicable = selectedFormats.includes(name) || name.startsWith("system:");
       if (applicable && textarea.value !== textarea.dataset.original) {
         promptOverrides[name] = textarea.value;
       }
     }
     return {
-      mode: modeSelect.value, output_language: languageSelect.value || "en",
+      mode: "auto", output_language: languageSelect.value || "en",
       tts_engine: ttsSelect.value || "qwen-kaggle",
       stt_engine: sttSelect.value || "disabled",
       formats: selectedFormats, prompt_overrides: promptOverrides,
@@ -567,6 +607,7 @@
       ? result.cancel_token : null;
     activeRequestId = requestId;
     trackingJob = true;
+    startedAt = rememberedRequest?.startedAt ?? Date.now();
     rememberRequest(requestId, rememberedRequest?.fingerprint, true);
     progressFeed.replaceChildren();
     seenProgress.clear();
@@ -633,6 +674,9 @@
     progressPanel.hidden = false;
     progressSpinner.hidden = false;
     progressTitle.textContent = "Submitting request";
+    progressPanel.dataset.state = "running";
+    startedAt = rememberedRequest?.startedAt ?? Date.now();
+    renderElapsed();
     setRequestControlsDisabled(true);
     dispatchRecovery.hidden = true;
     setMessage("Sending a private workflow request…");
@@ -690,6 +734,7 @@
       else submitButton.disabled = true;
       updateRetryControls();
       if (!trackingJob) {
+        stopElapsed("unconfirmed");
         progressSpinner.hidden = true;
         progressPanel.hidden = true;
       }
@@ -703,6 +748,32 @@
     dispatchRecovery.hidden = true;
     setMessage("Ready to submit a new request.");
     input.focus();
+  });
+  redeployButton.addEventListener("click", async () => {
+    if (redeploying || !ensureSession()) return;
+    redeploying = true;
+    redeployButton.disabled = true;
+    const token = sessionToken;
+    const status = document.getElementById("redeploy-status");
+    document.getElementById("redeploy-feedback").hidden = false;
+    status.textContent = "Requesting site publish…";
+    try {
+      const response = await fetch(`${bridgeOrigin}/api/redeploy`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        redirect: "error",
+      });
+      if (sessionToken !== token) return;
+      if (response.status === 401) clearSession("Sign in again to redeploy the site.");
+      status.textContent = response.ok
+        ? "Publish requested. Check Publish Actions for the result."
+        : "Publish could not be confirmed. Check Publish Actions before retrying.";
+    } catch {
+      status.textContent = "Publish could not be confirmed. Check Publish Actions before retrying.";
+    } finally {
+      redeploying = false;
+      redeployButton.disabled = false;
+    }
   });
   signInButton.addEventListener("click", startSignIn);
   signOutButton.addEventListener("click", () => {
