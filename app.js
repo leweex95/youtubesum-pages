@@ -8,6 +8,7 @@
   const OWNER_ACTIONS_URL = "https://github.com/leweex95/youtubesum/actions/workflows/summarize.yml";
 
   const form = document.getElementById("request-form");
+  const settingsDialog = document.getElementById("settings-dialog");
   const input = document.getElementById("video-url");
   const signInButton = document.getElementById("sign-in");
   const signOutButton = document.getElementById("sign-out");
@@ -158,8 +159,8 @@
       captionState = state;
       captionStatus.textContent = {
         available: "YouTube captions found.",
-        unavailable: "No YouTube captions found. You can choose a Whisper fallback.",
-        unknown: "Couldn’t verify captions. The runner will check before using Whisper.",
+        unavailable: "No captions found in the quick check.",
+        unknown: "",
       }[state];
       updateSpeechControls();
     }, 350);
@@ -181,7 +182,7 @@
       : "GitHub sign-in verified. Submissions remain paused until private processing and MP3 email delivery pass an end-to-end check.", "success");
     speechControlsLocked = !SUBMISSIONS_ENABLED || busy || trackingJob;
     scheduleCaptionCheck();
-    void loadPromptTemplates();
+    promptEditor.hidden = false;
     if (rememberedRequest && !trackingJob) void recoverRequest(token);
   }
 
@@ -203,6 +204,8 @@
     dispatchRecovery.hidden = true;
     promptList.replaceChildren();
     promptEditor.hidden = true;
+    promptEditor.open = false;
+    if (settingsDialog.open) settingsDialog.close();
     if (bridgeOrigin) {
       setBadge("SIGN IN REQUIRED");
       setMessage(message);
@@ -550,9 +553,14 @@
       const result = await response.json().catch(() => ({}));
       if (sessionToken !== token || rememberedRequest?.id !== requestId) return;
       if (response.ok && result.ok && startTracking(requestId, result)) return;
-      setMessage("The previous submission could not be confirmed. Retrying will reuse its request ID.", "error");
+      if (response.status === 404) return;
+      if (response.status === 401) {
+        clearSession("Sign in again to check request status.");
+        return;
+      }
+      dispatchRecovery.hidden = false;
     } catch {
-      if (sessionToken === token) setMessage("Request recovery is temporarily unavailable.", "error");
+      if (sessionToken === token) dispatchRecovery.hidden = false;
     } finally {
       busy = false;
       setRequestControlsDisabled(trackingJob);
@@ -644,6 +652,11 @@
   signOutButton.addEventListener("click", () => {
     clearSession("Signed out. Sign in again to submit another request.");
     for (const textarea of promptList.querySelectorAll("textarea")) textarea.disabled = true;
+  });
+  document.getElementById("open-settings").addEventListener("click", () => settingsDialog.showModal());
+  document.getElementById("close-settings").addEventListener("click", () => settingsDialog.close());
+  promptEditor.addEventListener("toggle", () => {
+    if (promptEditor.open && !promptList.children.length && ensureSession()) void loadPromptTemplates();
   });
   retryPrompts.addEventListener("click", () => {
     if (ensureSession()) void loadPromptTemplates();

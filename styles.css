@@ -334,3 +334,45 @@ footer a { font-size: 12px; }
 #caption-status:empty {
   display: none;
 }
+
+.dashboard .shell { width: min(100% - 32px, 840px); }
+.dashboard .topbar { min-height: 54px; height: auto; padding: 8px 0; }
+.dashboard .brand { font-size: 15px; letter-spacing: 0; }
+.dashboard .topbar-tools { gap: 12px; }
+.dashboard .request-card { margin: clamp(12px, 5vh, 40px) auto 16px; padding: clamp(12px, 2.5vw, 22px); }
+.dashboard .dashboard-heading { flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.dashboard h1 { margin: 0; font-size: clamp(23px, 4vw, 34px); letter-spacing: -.025em; }
+.dashboard .auth-row { flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; }
+.dashboard .auth-row button, .dashboard .settings-heading button { min-height: 36px; }
+.dashboard .setup-note { margin: 10px 0 0; }
+.dashboard .progress-panel { margin-top: 12px; }
+.dashboard .progress-heading { flex-wrap: wrap; }
+.dashboard .progress-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-inline-start: auto; }
+.dashboard .progress-actions .cancel-button { margin-inline-start: 0; }
+.dashboard .progress-feed { max-height: min(22vh, 120px); overflow: auto; margin-bottom: 0; }
+.dashboard .actions-button { display: inline-flex; min-height: 36px; align-items: center; gap: 6px; padding: 0 12px; border: 1px solid var(--line); border-radius: 5px; font-size: 12px; font-weight: 650; text-decoration: none; }
+.dashboard .actions-button:hover { border-color: var(--green); color: var(--green); }
+
+#settings-dialog {
+  width: min(100% - 32px, 520px);
+  max-height: min(82dvh, 620px);
+  padding: clamp(14px, 3vw, 22px);
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--text);
+}
+#settings-dialog::backdrop { background: rgb(0 0 0 / 60%); }
+.settings-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.settings-heading h2 { margin: 0; font-size: 20px; }
+#settings-dialog .request-options { gap: 12px; margin-top: 12px; }
+.advanced-settings > summary, #prompt-editor > summary { cursor: pointer; font-weight: 650; }
+#prompt-editor > summary { margin-bottom: 8px; }
+#prompt-status:empty { display: none; }
+@media (max-width: 560px) {
+  .dashboard .request-row { display: grid; grid-template-columns: 1fr 1fr; }
+  .dashboard .request-row input { grid-column: 1 / -1; }
+  .dashboard .request-row button { width: 100%; }
+  .dashboard .progress-actions { margin-inline-start: 0; }
+}
