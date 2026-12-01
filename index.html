@@ -24,7 +24,7 @@
             <a href="how-it-works.html">How it works</a>
             <a class="github-link" href="https://github.com/leweex95/youtubesum-pages" target="_blank" rel="noreferrer">Public site code <span aria-hidden="true">↗</span></a>
           </nav>
-          <span class="site-updated"><span class="site-updated-label">LAST REFRESH</span><time id="site-refreshed" datetime="2026-11-29T21:07:14Z">Nov 29, 2026 at 21:07 UTC</time></span>
+          <span class="site-updated"><span class="site-updated-label">LAST REFRESH</span><time id="site-refreshed" datetime="2026-12-01T00:01:58Z">Dec 1, 2026 at 00:01 UTC</time></span>
           <label class="theme-picker"><span class="sr-only">Color theme</span><select id="theme-select" aria-label="Color theme"><option value="night">Night</option><option value="sage">Sage</option><option value="paper">Paper</option></select></label>
         </div>
       </header>
@@ -64,6 +64,34 @@
                 <option value="chunked">Chunked, then synthesized</option>
               </select>
               <p class="option-help">Automatic chooses based on transcript length. Single-pass uses one request; chunked summarizes sections and combines them.</p>
+              <label for="output-language">Summary and narration language</label>
+              <select id="output-language" name="output_language" disabled>
+                <option value="en">English</option>
+                <option value="zh">Chinese</option>
+                <option value="fr">French</option>
+                <option value="de">German</option>
+                <option value="it">Italian</option>
+                <option value="ja">Japanese</option>
+                <option value="ko">Korean</option>
+                <option value="pt">Portuguese</option>
+                <option value="ru">Russian</option>
+                <option value="es">Spanish</option>
+              </select>
+              <label for="tts-engine">Text-to-speech engine</label>
+              <select id="tts-engine" name="tts_engine" disabled>
+                <option value="qwen-kaggle">Qwen3-TTS · Kaggle</option>
+                <option value="edge">Microsoft Edge TTS</option>
+              </select>
+              <label for="stt-engine">Speech-to-text fallback</label>
+              <div id="stt-control" class="stt-control" tabindex="-1" aria-describedby="stt-tooltip">
+                <select id="stt-engine" name="stt_engine" aria-describedby="stt-tooltip" disabled>
+                  <option value="disabled">Off · captions only</option>
+                  <option value="local-small">Whisper Small · local</option>
+                  <option value="local-tiny">Whisper Tiny · local</option>
+                </select>
+                <span id="stt-tooltip" role="tooltip">Sign in and enter a YouTube video link.</span>
+              </div>
+              <p id="caption-status" class="option-help" role="status"></p>
               <fieldset id="summary-formats" disabled>
                 <legend>Summary formats</legend>
                 <label><input type="checkbox" name="format" value="concise" checked> Concise <span>MP3 narration</span></label>

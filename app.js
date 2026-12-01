@@ -14,6 +14,12 @@
   const submitButton = document.getElementById("submit-request");
   const note = document.getElementById("setup-note");
   const badge = document.getElementById("bridge-badge");
+  const languageSelect = document.getElementById("output-language");
+  const ttsSelect = document.getElementById("tts-engine");
+  const sttSelect = document.getElementById("stt-engine");
+  const sttControl = document.getElementById("stt-control");
+  const sttTooltip = document.getElementById("stt-tooltip");
+  const captionStatus = document.getElementById("caption-status");
   const modeSelect = document.getElementById("summary-mode");
   const formats = document.getElementById("summary-formats");
   const promptEditor = document.getElementById("prompt-editor");
@@ -37,7 +43,34 @@
   let cancellationRequested = false;
   let promptTemplates = {};
   let activeRequestId = null;
+  let rememberedRequest = null;
+  const requestStorageKey = "youtubesum-recent-request";
+  const requestLifetime = 48 * 60 * 60 * 1000;
+
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(requestStorageKey));
+    if (saved && /^[a-f0-9]{32}$/.test(saved.id) && saved.expires > Date.now()) {
+      rememberedRequest = saved;
+    }
+  } catch {
+    // Tracking still works for the open page when storage is unavailable.
+  }
+
+  function rememberRequest(requestId) {
+    rememberedRequest = requestId ? { id: requestId, expires: Date.now() + requestLifetime } : null;
+    try {
+      if (rememberedRequest) window.localStorage.setItem(requestStorageKey, JSON.stringify(rememberedRequest));
+      else window.localStorage.removeItem(requestStorageKey);
+    } catch {
+      // The reference remains available in memory.
+    }
+  }
   let pollTimer = null;
+  let captionTimer = null;
+  let captionRequest = null;
+  let captionState = "idle";
+  let captionUrl = null;
+  let speechControlsLocked = true;
   const seenProgress = new Set();
 
   try {
@@ -61,6 +94,73 @@
     badge.dataset.state = state;
   }
 
+  function updateSpeechControls() {
+    ttsSelect.disabled = speechControlsLocked;
+    sttSelect.disabled = speechControlsLocked || captionState === "available";
+    sttControl.tabIndex = sttSelect.disabled ? 0 : -1;
+    sttTooltip.textContent = captionState === "available"
+      ? "This video has YouTube captions. The runner will use them for the transcript."
+      : speechControlsLocked
+        ? "Sign in and enter a YouTube video link to choose a fallback."
+        : "Whisper runs only when the Windows runner finds no eligible captions.";
+  }
+
+  function cancelCaptionCheck() {
+    if (captionTimer !== null) window.clearTimeout(captionTimer);
+    captionTimer = null;
+    captionRequest?.abort();
+    captionRequest = null;
+  }
+
+  function scheduleCaptionCheck() {
+    cancelCaptionCheck();
+    captionUrl = null;
+    captionState = "idle";
+    captionStatus.textContent = "";
+    try {
+      if (sessionToken && SUBMISSIONS_ENABLED) captionUrl = normalizeVideoUrl(input.value.trim());
+    } catch {
+      // The form validates the link on submission.
+    }
+    updateSpeechControls();
+    if (!captionUrl) return;
+
+    captionStatus.textContent = "Checking YouTube captions…";
+    const url = captionUrl;
+    const token = sessionToken;
+    const controller = new AbortController();
+    captionRequest = controller;
+    captionTimer = window.setTimeout(async () => {
+      captionTimer = null;
+      let state = "unknown";
+      try {
+        const response = await fetch(`${bridgeOrigin}/api/captions`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ video_id: new URL(url).searchParams.get("v") }),
+          cache: "no-store",
+          redirect: "error",
+          signal: controller.signal,
+        });
+        if (response.ok) {
+          const result = await response.json();
+          if (result.ok && ["available", "unavailable"].includes(result.availability)) state = result.availability;
+        }
+      } catch {
+        // An unavailable check leaves the fallback selectable.
+      }
+      if (captionRequest !== controller || sessionToken !== token) return;
+      captionRequest = null;
+      captionState = state;
+      captionStatus.textContent = {
+        available: "YouTube captions found.",
+        unavailable: "No YouTube captions found. You can choose a Whisper fallback.",
+        unknown: "Couldn’t verify captions. The runner will check before using Whisper.",
+      }[state];
+      updateSpeechControls();
+    }, 350);
+  }
+
   function setAuthenticated(token, expiresAt) {
     sessionToken = token;
     sessionExpiresAt = expiresAt;
@@ -68,23 +168,30 @@
     signOutButton.hidden = false;
     input.disabled = !SUBMISSIONS_ENABLED;
     modeSelect.disabled = !SUBMISSIONS_ENABLED;
+    languageSelect.disabled = !SUBMISSIONS_ENABLED;
     formats.disabled = !SUBMISSIONS_ENABLED;
     submitButton.disabled = !SUBMISSIONS_ENABLED || busy || trackingJob;
     setBadge("OWNER SIGNED IN", "ready");
     setMessage(SUBMISSIONS_ENABLED
       ? "Signed in for this browser session. The Windows runner must be online; queued jobs may expire after about 24 hours."
       : "GitHub sign-in verified. Submissions remain paused until private processing and MP3 email delivery pass an end-to-end check.", "success");
+    speechControlsLocked = !SUBMISSIONS_ENABLED || busy || trackingJob;
+    scheduleCaptionCheck();
     void loadPromptTemplates();
+    if (rememberedRequest && !trackingJob) void recoverRequest(token);
   }
 
   function clearSession(message = "Sign in with the owner’s GitHub account to submit a request.") {
     sessionToken = null;
     sessionExpiresAt = 0;
+    speechControlsLocked = true;
+    scheduleCaptionCheck();
     signInButton.disabled = busy;
     signInButton.hidden = false;
     signOutButton.hidden = true;
     input.disabled = true;
     modeSelect.disabled = true;
+    languageSelect.disabled = true;
     formats.disabled = true;
     submitButton.disabled = true;
     promptTemplates = {};
@@ -190,6 +297,9 @@
     const paused = !SUBMISSIONS_ENABLED;
     input.disabled = paused || disabled || !sessionToken;
     modeSelect.disabled = paused || disabled || !sessionToken;
+    languageSelect.disabled = modeSelect.disabled;
+    speechControlsLocked = modeSelect.disabled;
+    updateSpeechControls();
     formats.disabled = paused || disabled || !sessionToken;
     submitButton.disabled = paused || disabled || busy || trackingJob || !sessionToken;
     for (const textarea of promptList.querySelectorAll("textarea")) textarea.disabled = disabled || !sessionToken;
@@ -252,6 +362,7 @@
 
   function finishTracking(state, message) {
     trackingJob = false;
+    rememberRequest(null);
     cancellationRequested = false;
     cancelToken = null;
     activeStatusToken = null;
@@ -279,12 +390,15 @@
         redirect: "error",
         headers: { Authorization: `Bearer ${readToken}` },
       });
+      if (activeRequestId !== requestId) return;
       if (response.status === 401) {
         finishTracking("failed", "The private status window expired. Check private Actions for the final result.");
         return;
       }
       const result = await response.json().catch(() => ({}));
       if (!response.ok || result.ok !== true || result.request_id !== requestId) throw new Error("status_unavailable");
+      const privateRun = /^https:\/\/github\.com\/leweex95\/youtubesum\/actions\/runs\/\d+$/;
+      if (privateRun.test(result.actions_url)) actionsLink.href = result.actions_url;
       for (const event of Array.isArray(result.events) ? result.events : []) {
         if (event && typeof event.message === "string") addProgress(event.message, event.state || "pending");
       }
@@ -351,7 +465,7 @@
     }
   }
 
-  function submissionOptions() {
+  function submissionOptions(youtubeUrl) {
     const selectedFormats = Array.from(formats.querySelectorAll('input[name="format"]:checked')).map((item) => item.value);
     if (!selectedFormats.includes("concise")) throw new Error("Keep Concise selected because MP3 narration uses that format.");
     const promptOverrides = {};
@@ -362,7 +476,12 @@
         promptOverrides[name] = textarea.value;
       }
     }
-    return { mode: modeSelect.value, formats: selectedFormats, prompt_overrides: promptOverrides };
+    return {
+      mode: modeSelect.value, output_language: languageSelect.value || "en",
+      tts_engine: ttsSelect.value || "qwen-kaggle",
+      stt_engine: captionState === "available" && captionUrl === youtubeUrl ? "disabled" : sttSelect.value || "disabled",
+      formats: selectedFormats, prompt_overrides: promptOverrides,
+    };
   }
 
   function consumeAuthHandoff() {
@@ -387,19 +506,57 @@
     return true;
   }
 
+  function startTracking(requestId, result) {
+    if (result.request_id !== requestId || typeof result.status_token !== "string" ||
+        result.status_token.length > 4096) return false;
+    activeStatusToken = result.status_token;
+    cancelToken = typeof result.cancel_token === "string" && result.cancel_token.length <= 4096
+      ? result.cancel_token : null;
+    activeRequestId = requestId;
+    trackingJob = true;
+    progressFeed.replaceChildren();
+    seenProgress.clear();
+    showAccepted();
+    setRequestControlsDisabled(true);
+    void pollStatus(requestId, activeStatusToken);
+    return true;
+  }
+
+  async function recoverRequest(token) {
+    const requestId = rememberedRequest.id;
+    busy = true;
+    setRequestControlsDisabled(true);
+    try {
+      const response = await fetch(`${bridgeOrigin}/api/request/${requestId}`, {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: "no-store",
+        redirect: "error",
+      });
+      const result = await response.json().catch(() => ({}));
+      if (sessionToken !== token || rememberedRequest?.id !== requestId) return;
+      if (response.ok && result.ok && startTracking(requestId, result)) return;
+      setMessage("The previous submission could not be confirmed. Retrying will reuse its request ID.", "error");
+    } catch {
+      if (sessionToken === token) setMessage("Request recovery is temporarily unavailable.", "error");
+    } finally {
+      busy = false;
+      setRequestControlsDisabled(trackingJob);
+    }
+  }
+
   async function submitRequest(event) {
     event.preventDefault();
     if (!SUBMISSIONS_ENABLED) {
       setMessage("Submissions are paused until the private processing and email flow is verified.", "error");
       return;
     }
-    if (!ensureSession() || busy) return;
+    if (!ensureSession() || busy || trackingJob) return;
 
     let youtubeUrl;
     let options;
     try {
       youtubeUrl = normalizeVideoUrl(input.value.trim());
-      options = submissionOptions();
+      options = submissionOptions(youtubeUrl);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Enter a valid YouTube video URL.", "error");
       input.focus();
@@ -418,7 +575,8 @@
     setRequestControlsDisabled(true);
     setMessage("Sending a private workflow request…");
     try {
-      const requestId = crypto.randomUUID().replaceAll("-", "").toLowerCase();
+      const requestId = rememberedRequest?.id || crypto.randomUUID().replaceAll("-", "").toLowerCase();
+      if (!rememberedRequest) rememberRequest(requestId);
       const response = await fetch(`${bridgeOrigin}/api/dispatch`, {
         method: "POST",
         mode: "cors",
@@ -437,25 +595,13 @@
       } else if (response.status === 429) {
         setMessage("A request was submitted recently. Wait a moment before trying again.", "error");
       } else if (!response.ok || result.ok !== true) {
-        setMessage("The secure bridge could not submit the request. Please try again later.", "error");
-      } else {
+        if (response.status === 400 || response.status === 415) rememberRequest(null);
+        setMessage("The secure bridge could not confirm submission. Check private Actions or retry.", "error");
+      } else if (startTracking(requestId, result)) {
         input.value = "";
-        if (typeof result.status_token !== "string" || result.status_token.length > 4096) {
-          setMessage("The request was accepted, but a secure live status token was not returned. Check private Actions status before retrying.", "error");
-          setBadge("REQUEST ACCEPTED", "ready");
-          return;
-        }
-        activeStatusToken = result.status_token;
-        cancelToken = typeof result.cancel_token === "string" && result.cancel_token.length <= 4096
-          ? result.cancel_token
-          : null;
-        activeRequestId = requestId;
-        trackingJob = true;
-        progressFeed.replaceChildren();
-        seenProgress.clear();
-        showAccepted();
-        if (!cancelToken) setMessage("Request accepted, but cancellation is unavailable for this request. Check private Actions status.", "error");
-        void pollStatus(requestId, activeStatusToken);
+        scheduleCaptionCheck();
+      } else {
+        setMessage("The bridge returned no usable tracking details. Check private Actions or retry.", "error");
       }
     } catch {
       setMessage("The bridge could not confirm whether the request was accepted. Check private Actions before retrying.", "error");
@@ -478,6 +624,7 @@
     clearSession("Signed out. Sign in again to submit another request.");
     for (const textarea of promptList.querySelectorAll("textarea")) textarea.disabled = true;
   });
+  input.addEventListener("input", scheduleCaptionCheck);
   form.addEventListener("submit", submitRequest);
   cancelButton.addEventListener("click", cancelRequest);
 
