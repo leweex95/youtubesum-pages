@@ -635,9 +635,14 @@ test("caption probe distinguishes tracks, a playable video without tracks, and u
     streamingData: { formats: [{}] },
   };
   const page = (data) => `<script>var ytInitialPlayerResponse = ${JSON.stringify(data)};</script>`;
-  assert.equal(captionAvailability(page({
-    ...player, captions: { playerCaptionsTracklistRenderer: { captionTracks: [{ baseUrl: "https://youtube.com/captions" }] } },
-  }), videoId), "available");
+  const withTracks = (captionTracks) => ({
+    ...player, captions: { playerCaptionsTracklistRenderer: { captionTracks } },
+  });
+  const baseUrl = "https://youtube.com/captions";
+  assert.equal(captionAvailability(page(withTracks([{ baseUrl }])), videoId), "available");
+  assert.equal(captionAvailability(page(withTracks([{ baseUrl, kind: "asr" }])), videoId), "available");
+  assert.equal(captionAvailability(page(withTracks([{ kind: "asr" }])), videoId), "unknown");
+  assert.equal(captionAvailability(page(withTracks([])), videoId), "unavailable");
   assert.equal(captionAvailability(page(player), videoId), "unavailable");
   assert.equal(captionAvailability(page({ ...player, streamingData: undefined }), videoId), "unknown");
   assert.equal(captionAvailability(page({ ...player, playabilityStatus: { status: "LOGIN_REQUIRED" } }), videoId), "unknown");

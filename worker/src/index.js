@@ -316,7 +316,7 @@ async function finishOAuth(request, env) {
 }
 
 // YouTube's public watch page can omit player data when consent or sign-in is
-// required. Treat that as unknown so it cannot hide the fallback control.
+// required. Treat incomplete metadata as unknown and let the runner check.
 export function captionAvailability(html, videoId) {
   const match = /\bytInitialPlayerResponse\s*=\s*(?=\{)/.exec(html);
   if (!match) return "unknown";
@@ -339,7 +339,10 @@ export function captionAvailability(html, videoId) {
         const player = JSON.parse(html.slice(start, index + 1));
         if (player.videoDetails?.videoId !== videoId || player.playabilityStatus?.status !== "OK") return "unknown";
         const tracks = player.captions?.playerCaptionsTracklistRenderer?.captionTracks;
-        if (Array.isArray(tracks) && tracks.some((track) => typeof track?.baseUrl === "string" && track.baseUrl)) return "available";
+        if (Array.isArray(tracks) && tracks.length > 0) {
+          return tracks.some((track) => typeof track?.baseUrl === "string" && track.baseUrl.trim())
+            ? "available" : "unknown";
+        }
         if (!player.streamingData?.formats?.length && !player.streamingData?.adaptiveFormats?.length) return "unknown";
         return player.captions && !Array.isArray(tracks) ? "unknown" : "unavailable";
       } catch {
