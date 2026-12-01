@@ -62,8 +62,14 @@
     // Tracking still works for the open page when storage is unavailable.
   }
 
-  function rememberRequest(requestId) {
-    rememberedRequest = requestId ? { id: requestId, expires: Date.now() + requestLifetime } : null;
+  function updateRetryControls() {
+    document.getElementById("start-new-request").hidden = !rememberedRequest || busy || trackingJob || !sessionToken;
+    submitButton.textContent = rememberedRequest && !trackingJob ? "Retry original request" : "Send for summary";
+  }
+
+  function rememberRequest(requestId, fingerprint = rememberedRequest?.fingerprint, accepted = false) {
+    rememberedRequest = requestId ? { id: requestId, expires: Date.now() + requestLifetime, fingerprint, accepted } : null;
+    updateRetryControls();
     try {
       if (rememberedRequest) window.localStorage.setItem(requestStorageKey, JSON.stringify(rememberedRequest));
       else window.localStorage.removeItem(requestStorageKey);
@@ -102,13 +108,13 @@
 
   function updateSpeechControls() {
     ttsSelect.disabled = speechControlsLocked;
-    sttSelect.disabled = speechControlsLocked || captionState === "available";
+    sttSelect.disabled = speechControlsLocked;
     sttControl.tabIndex = sttSelect.disabled ? 0 : -1;
     sttTooltip.textContent = captionState === "available"
       ? "This video has YouTube captions. A selected Whisper fallback only runs if the runner can’t use them."
       : speechControlsLocked
         ? "Sign in and enter a YouTube video link to choose a fallback."
-        : "Whisper runs only when the Windows runner finds no eligible captions.";
+        : "Whisper runs only if the Windows runner can’t use captions.";
   }
 
   function cancelCaptionCheck() {
@@ -159,7 +165,7 @@
       captionRequest = null;
       captionState = state;
       captionStatus.textContent = {
-        available: "YouTube captions found.",
+        available: "YouTube captions found. Whisper is used only if the runner can’t use them.",
         unavailable: "No captions found in the quick check.",
         unknown: "",
       }[state];
@@ -184,12 +190,14 @@
     speechControlsLocked = !SUBMISSIONS_ENABLED || busy || trackingJob;
     scheduleCaptionCheck();
     promptEditor.hidden = false;
+    updateRetryControls();
     if (rememberedRequest && !trackingJob) void recoverRequest(token);
   }
 
   function clearSession(message = "Sign in with the owner’s GitHub account to submit a request.") {
     sessionToken = null;
     sessionExpiresAt = 0;
+    updateRetryControls();
     speechControlsLocked = true;
     scheduleCaptionCheck();
     signInButton.disabled = busy;
@@ -428,7 +436,16 @@
       });
       if (activeRequestId !== requestId) return;
       if (response.status === 401) {
-        finishTracking("failed", "The private status window expired. Check private Actions for the final result.");
+        trackingJob = false;
+        activeRequestId = null;
+        activeStatusToken = null;
+        cancelToken = null;
+        cancellationRequested = false;
+        progressSpinner.hidden = true;
+        cancelButton.hidden = true;
+        progressTitle.textContent = "Tracking expired";
+        clearSession("Sign in again to recover tracking for this request.");
+        setBadge("TRACKING EXPIRED");
         return;
       }
       const result = await response.json().catch(() => ({}));
@@ -550,6 +567,7 @@
       ? result.cancel_token : null;
     activeRequestId = requestId;
     trackingJob = true;
+    rememberRequest(requestId, rememberedRequest?.fingerprint, true);
     progressFeed.replaceChildren();
     seenProgress.clear();
     showAccepted();
@@ -581,7 +599,8 @@
       if (sessionToken === token) dispatchRecovery.hidden = false;
     } finally {
       busy = false;
-      setRequestControlsDisabled(trackingJob);
+      setRequestControlsDisabled(trackingJob || !sessionToken);
+      updateRetryControls();
     }
   }
 
@@ -610,6 +629,7 @@
     cancellationRequested = false;
     submitButton.disabled = true;
     signInButton.disabled = true;
+    updateRetryControls();
     progressPanel.hidden = false;
     progressSpinner.hidden = false;
     progressTitle.textContent = "Submitting request";
@@ -617,8 +637,17 @@
     dispatchRecovery.hidden = true;
     setMessage("Sending a private workflow request…");
     try {
+      const payload = JSON.stringify({ youtube_url: youtubeUrl, ...options });
+      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(payload));
+      const fingerprint = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+      if (!ensureSession()) return;
+      if (rememberedRequest && (rememberedRequest.accepted || rememberedRequest.fingerprint !== fingerprint)) {
+        dispatchRecovery.hidden = false;
+        setMessage("Restore the original video and options to retry, or check Actions before starting a new request.", "error");
+        return;
+      }
       const requestId = rememberedRequest?.id || crypto.randomUUID().replaceAll("-", "").toLowerCase();
-      if (!rememberedRequest) rememberRequest(requestId);
+      if (!rememberedRequest) rememberRequest(requestId, fingerprint);
       const response = await fetch(`${bridgeOrigin}/api/dispatch`, {
         method: "POST",
         mode: "cors",
@@ -659,6 +688,7 @@
       signInButton.disabled = false;
       if (!trackingJob) setRequestControlsDisabled(!ensureSession());
       else submitButton.disabled = true;
+      updateRetryControls();
       if (!trackingJob) {
         progressSpinner.hidden = true;
         progressPanel.hidden = true;
@@ -666,6 +696,14 @@
     }
   }
 
+  document.getElementById("start-new-request").addEventListener("click", () => {
+    if (busy || trackingJob || !ensureSession()) return;
+    if (!window.confirm("The previous request may already be running. Start a separate request?")) return;
+    rememberRequest(null);
+    dispatchRecovery.hidden = true;
+    setMessage("Ready to submit a new request.");
+    input.focus();
+  });
   signInButton.addEventListener("click", startSignIn);
   signOutButton.addEventListener("click", () => {
     clearSession("Signed out. Sign in again to submit another request.");
