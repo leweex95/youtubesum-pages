@@ -8,8 +8,8 @@
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
     <meta name="description" content="A plain-language walkthrough of the private YouTube summarizer, its data boundaries, and engineering choices.">
     <title>How it works · YouTube Summary Desk</title>
-    <link rel="stylesheet" href="styles.css">
-    <link rel="stylesheet" href="theme.css?v=20261201-compact">
+    <link rel="stylesheet" href="styles.css?v=20261201-architecture">
+    <link rel="stylesheet" href="theme.css?v=20261201-architecture">
     <script src="theme.js" defer></script>
   </head>
   <body>
@@ -33,18 +33,58 @@
         <header class="walkthrough-intro">
           <p class="eyebrow">PROJECT WALKTHROUGH</p>
           <h1>A small web form.<br><span>A private processing workflow.</span></h1>
-          <p>This is a personal tool, not a public summarization service. The website accepts an owner-only request; a separate private system processes it and emails the result.</p>
+          <p>This is a personal, multi-stage AI pipeline. A static owner-only site hands requests to a private Windows runner, which coordinates YouTube, ChatGPT, optional Kaggle GPU speech models, and email. The stages and handoffs are mapped below.</p>
         </header>
 
         <section class="walk-section" aria-labelledby="flow-title">
-          <div class="walk-heading"><span class="walk-index">01</span><div><h2 id="flow-title">From link to email</h2><p>Each part has one job and a clear boundary.</p></div></div>
-          <ol class="flow-list">
-            <li><span>01</span><div><h3>Owner signs in and configures a request</h3><p>The page accepts one public YouTube video URL and lets the owner choose the summary formats and speech engines. It automatically splits long transcripts when the prompt exceeds the input budget. Prompt edits apply to that request only.</p></div></li>
-            <li><span>02</span><div><h3>A server checks and tracks the request</h3><p>A Cloudflare Worker verifies the GitHub account, validates the settings, and dispatches the private workflow. While it is queued or running, the page can request cancellation; GitHub confirms when the run has stopped. The page receives coarse progress milestones, not workflow logs or content.</p></div></li>
-            <li><span>03</span><div><h3>The Windows runner reads captions</h3><p>The runner uses yt-dlp for video details and available subtitles; it does not download the video. It preserves the original captions and creates a separate cleaned transcript.</p></div></li>
-            <li><span>04</span><div><h3>The app prepares and summarizes text</h3><p>Long transcripts are split into sections and combined into a final summary. TextGenHub sends summary requests through the owner’s signed-in ChatGPT browser session. This depends on that session and on ChatGPT’s current website.</p></div></li>
-            <li><span>05</span><div><h3>Optional audio, then email</h3><p>VoiceGenHub creates the requested narration and FFmpeg encodes an MP3. If narration fails, the app skips email rather than sending an incomplete result. Finished files are emailed through configured SMTP.</p></div></li>
-          </ol>
+          <div class="walk-heading"><span class="walk-index">01</span><div><h2 id="flow-title">Architecture and handoffs</h2><p>The diagram separates the browser, dispatch/control plane, private Windows worker, and remote services. Scroll sideways to inspect it on a narrow screen.</p></div></div>
+          <div class="architecture-scroll" tabindex="0" aria-label="Scrollable workflow architecture diagram">
+            <svg class="architecture-diagram" viewBox="0 0 1240 900" role="img" aria-labelledby="architecture-title architecture-desc">
+              <title id="architecture-title">YouTube summary workflow architecture</title>
+              <desc id="architecture-desc">The browser submits a request to a Cloudflare Worker, which dispatches a private GitHub Actions workflow to a Windows self-hosted runner. The runner retrieves captions or transcribes audio, chooses a single or hierarchical summary plan, sends prompts through TextGenHub to ChatGPT, optionally creates narrated audio on a Kaggle GPU, and emails the result.</desc>
+              <defs>
+                <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#526b56"/></marker>
+                <marker id="arrow-dash" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#98732a"/></marker>
+              </defs>
+              <rect class="lane" x="0" y="0" width="1240" height="155" rx="8"/><rect class="lane-title" x="0" y="0" width="1240" height="36" rx="8"/><text class="lane-label" x="18" y="24">1 · OWNER BROWSER / STATIC PAGES</text>
+              <rect class="lane" x="0" y="170" width="1240" height="145" rx="8"/><rect class="lane-title" x="0" y="170" width="1240" height="36" rx="8"/><text class="lane-label" x="18" y="194">2 · CONTROL PLANE</text>
+              <rect class="lane" x="0" y="330" width="1240" height="405" rx="8"/><rect class="lane-title" x="0" y="330" width="1240" height="36" rx="8"/><text class="lane-label" x="18" y="354">3 · PRIVATE WINDOWS RUNNER · GITHUB ACTIONS SELF-HOSTED RUNNER</text>
+              <rect class="lane" x="0" y="750" width="1240" height="135" rx="8"/><rect class="lane-title" x="0" y="750" width="1240" height="36" rx="8"/><text class="lane-label" x="18" y="774">4 · EXTERNAL SERVICES / REMOTE GPU</text>
+
+              <g class="node"><rect x="28" y="64" width="250" height="66" rx="7"/><text x="45" y="91">Request form</text><text class="sub" x="45" y="113">URL · formats · output language · engines</text></g>
+              <g class="node"><rect x="354" y="64" width="260" height="66" rx="7"/><text x="371" y="91">Owner sign-in + request</text><text class="sub" x="371" y="113">GitHub OAuth · request-scoped prompts</text></g>
+              <g class="node"><rect x="690" y="64" width="260" height="66" rx="7"/><text x="707" y="91">Progress / cancel UI</text><text class="sub" x="707" y="113">coarse milestones only; no private content</text></g>
+              <path class="edge" d="M278 97H347"/><path class="edge" d="M614 97H683"/>
+
+              <g class="node control"><rect x="100" y="222" width="300" height="68" rx="7"/><text x="117" y="249">Cloudflare Worker bridge</text><text class="sub" x="117" y="271">checks owner · validates · quick caption check</text></g>
+              <g class="node control"><rect x="495" y="222" width="280" height="68" rx="7"/><text x="512" y="249">Private GitHub Actions</text><text class="sub" x="512" y="271">dispatch · queue · cancellation · status</text></g>
+              <g class="node control"><rect x="870" y="222" width="280" height="68" rx="7"/><text x="887" y="249">Windows runner receives job</text><text class="sub" x="887" y="271">PC must be online and signed in</text></g>
+              <path class="edge" d="M480 130V180H250V215"/><path class="edge" d="M400 256H488"/><path class="edge" d="M775 256H863"/><path class="edge" d="M1010 290V324"/>
+
+              <g class="node"><rect x="28" y="385" width="260" height="75" rx="7"/><text x="45" y="412">1. Video metadata + captions</text><text class="sub" x="45" y="434">yt-dlp; no video file download</text></g>
+              <g class="node"><rect x="330" y="385" width="250" height="75" rx="7"/><text x="347" y="412">2. Usable captions?</text><text class="sub" x="347" y="434">yes → clean transcript · no → STT path</text></g>
+              <g class="node"><rect x="622" y="385" width="270" height="75" rx="7"/><text x="639" y="412">3. Transcript preparation</text><text class="sub" x="639" y="434">VoiceDetectHub / Whisper if needed</text></g>
+              <path class="edge" d="M288 423H323"/><path class="edge" d="M580 423H615"/>
+              <g class="node"><rect x="930" y="385" width="270" height="75" rx="7"/><text x="947" y="412">4. Prompt + budget planner</text><text class="sub" x="947" y="434">auto: single request or chunked plan</text></g>
+              <path class="edge" d="M892 423H923"/>
+              <g class="node prompt"><rect x="35" y="500" width="400" height="98" rx="7"/><text x="52" y="527">Prompt inputs (combined per model call)</text><text class="sub" x="52" y="550">format base: concise / detailed / takeaways / critical</text><text class="sub" x="52" y="572">system guard + chunk / reduction / synthesis templates</text></g>
+              <g class="node"><rect x="493" y="500" width="290" height="98" rx="7"/><text x="510" y="527">5. TextGenHub → ChatGPT</text><text class="sub" x="510" y="550">agentic workflow via owner’s browser session</text><text class="sub" x="510" y="572">not an API call; transcript is model input</text></g>
+              <g class="node"><rect x="840" y="500" width="355" height="98" rx="7"/><text x="857" y="527">6. Summaries saved / checkpointed</text><text class="sub" x="857" y="550">single mode: one model call per format</text><text class="sub" x="857" y="572">chunked: chunk summaries → reductions → final formats</text></g>
+              <path class="edge" d="M435 548H486"/><path class="edge" d="M783 548H833"/><path class="edge" d="M1065 460V493"/>
+              <g class="node"><rect x="160" y="635" width="350" height="70" rx="7"/><text x="177" y="662">7. VoiceGenHub + FFmpeg</text><text class="sub" x="177" y="684">narrates concise summary · encodes MP3</text></g>
+              <g class="node"><rect x="650" y="635" width="350" height="70" rx="7"/><text x="667" y="662">8. SMTP email delivery</text><text class="sub" x="667" y="684">summaries + narrated attachment</text></g>
+              <g class="node"><rect x="1030" y="635" width="175" height="70" rx="7"/><text x="1047" y="662">Optional library</text><text class="sub" x="1047" y="684">summary sync</text></g>
+              <path class="edge" d="M1017 598V620H335V628"/><path class="edge" d="M510 670H643"/><path class="edge" d="M1000 670H1023"/>
+
+              <g class="external"><rect x="28" y="800" width="250" height="62" rx="7"/><text x="45" y="826">YouTube</text><text class="sub" x="45" y="847">metadata · captions · audio retrieval</text></g>
+              <g class="external"><rect x="330" y="800" width="250" height="62" rx="7"/><text x="347" y="826">ChatGPT web app</text><text class="sub" x="347" y="847">summary generation via browser session</text></g>
+              <g class="external gpu"><rect x="632" y="800" width="310" height="62" rx="7"/><text x="649" y="826">Kaggle remote GPU kernel</text><text class="sub" x="649" y="847">Whisper STT / Qwen3-TTS; Qwen default T4 x2</text></g>
+              <g class="external"><rect x="994" y="800" width="210" height="62" rx="7"/><text x="1011" y="826">SMTP inbox</text><text class="sub" x="1011" y="847">private delivery</text></g>
+              <path class="external-edge" d="M450 460V480H160V793"/><path class="external-edge" d="M638 598V615H455V793"/><path class="external-edge" d="M757 460V793"/><path class="external-edge" d="M335 705V792H780"/><path class="external-edge" d="M1000 670V792H1100"/><path class="external-edge" d="M820 862H1000"/>
+            </svg>
+          </div>
+          <p class="diagram-note"><strong>GPU details:</strong> narration currently defaults to Qwen3-TTS on Kaggle with the documented <code>nvidia-t4-x2</code> accelerator. Whisper STT can also run on Kaggle; its accelerator is selected by the Kaggle kernel configuration and is not pinned in this repository. Local Whisper runs on the Windows PC CPU.</p>
+          <p class="diagram-note"><strong>Prompt editing:</strong> the four format prompts are persistent files in the private repository. Use the four “Edit” links in the dashboard’s Prompt templates panel to change their defaults. The three system templates (chunk summary, chunk reduction, final synthesis) are additional inputs used for hierarchical mode. The dashboard’s textareas are request-only overrides and do not rewrite the saved defaults.</p>
         </section>
 
         <section class="walk-section" aria-labelledby="boundaries-title">

@@ -306,6 +306,29 @@ footer a { font-size: 12px; }
 #prompt-status:empty { display: none; }
 #prompt-list textarea { width: 100%; max-height: 28dvh; min-height: 90px; resize: vertical; padding: 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel-raised); color: var(--text); font: 12px/1.5 var(--mono); }
 #prompt-hint { margin: 6px 0 0; }
+.prompt-base-note { margin: 8px 0 7px; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.base-prompt-links { display: flex; flex-wrap: wrap; gap: 7px; margin: 0 0 12px; }
+.base-prompt-links a { display: inline-flex; min-height: 30px; align-items: center; padding: 4px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--green); font-size: 11px; font-weight: 650; text-decoration: none; }
+.base-prompt-links a:hover { border-color: var(--green); text-decoration: underline; text-underline-offset: 3px; }
+
+.architecture-scroll { overflow-x: auto; overscroll-behavior-inline: contain; margin: 0 -2px; padding: 2px; border: 1px solid var(--line); border-radius: 7px; background: #f7f8f4; }
+.architecture-scroll:focus-visible { outline: 3px solid rgb(36 99 62 / 28%); outline-offset: 3px; }
+.architecture-diagram { display: block; width: 1240px; height: auto; max-width: none; }
+.architecture-diagram .lane { fill: #fff; stroke: #d8ddd5; stroke-width: 1.5; }
+.architecture-diagram .lane-title { fill: #e9efe8; }
+.architecture-diagram .lane-label { fill: #3c6346; font: 700 13px var(--mono); letter-spacing: .04em; }
+.architecture-diagram .node rect { fill: #f5f8f3; stroke: #aebdaf; stroke-width: 1.5; }
+.architecture-diagram .node.control rect { fill: #f1f5fb; stroke: #b7c7d9; }
+.architecture-diagram .node.prompt rect { fill: #f9f6ec; stroke: #d7c798; }
+.architecture-diagram .node text, .architecture-diagram .external text { fill: #253128; font: 650 14px var(--sans); }
+.architecture-diagram text.sub { fill: #5c655d; font: 12px var(--sans); }
+.architecture-diagram .edge { fill: none; stroke: #526b56; stroke-width: 2; marker-end: url(#arrow); }
+.architecture-diagram .external-edge { fill: none; stroke: #98732a; stroke-width: 1.7; stroke-dasharray: 6 5; marker-end: url(#arrow-dash); }
+.architecture-diagram .external rect { fill: #fff9e9; stroke: #d4bd78; stroke-width: 1.5; }
+.architecture-diagram .external.gpu rect { fill: #fff2d5; stroke: #c59b34; stroke-width: 2; }
+.diagram-note { margin: 12px 0 0; color: var(--muted); font-size: 13px; line-height: 1.65; }
+.diagram-note strong { color: var(--text); }
+.diagram-note code { color: var(--green); }
 
 .progress-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-inline-start: auto; }
 .actions-button { display: inline-flex; min-height: 36px; align-items: center; gap: 6px; padding: 0 12px; border: 1px solid var(--line); border-radius: 5px; font-size: 12px; font-weight: 650; text-decoration: none; }
