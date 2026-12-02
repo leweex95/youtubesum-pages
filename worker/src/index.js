@@ -380,6 +380,15 @@ async function checkCaptions(request, env) {
   } catch {
     // The Windows runner still checks captions before considering transcription.
   }
+  if (availability === "unknown") {
+    try {
+      const tracks = await fetch(`https://www.youtube.com/api/timedtext?type=list&v=${videoId}`, {
+        redirect: "error", signal: AbortSignal.timeout(3000),
+      });
+      // An empty response can also mean throttling, so only trust positive evidence.
+      if (tracks.ok && /<track\s[^>]*lang_code=/.test(await tracks.text())) availability = "available";
+    } catch { /* Preserve unknown when YouTube blocks either lookup. */ }
+  }
   return jsonResponse({ ok: true, availability }, 200, request, env);
 }
 
