@@ -140,6 +140,8 @@ export async function handleRequest(request, env) {
     return preflight(request, env);
   }
 
+  if (url.pathname === "/api/prompts" && request.method === "POST") return savePrompt(request, env);
+
   if (url.pathname === "/api/prompts" && request.method === "GET") {
     return getPrompts(request, env);
   }
@@ -155,6 +157,9 @@ export async function handleRequest(request, env) {
   if (url.pathname.startsWith("/api/library/video/") && request.method === "GET") {
     return getLibraryVideo(request, env, url.pathname.slice("/api/library/video/".length));
   }
+
+  if (url.pathname === "/api/library/resend" && request.method === "OPTIONS") return preflight(request, env);
+  if (url.pathname === "/api/library/resend" && request.method === "POST") return resendLibrary(request, env);
 
   if (url.pathname === "/api/library/record" && request.method === "POST") {
     return saveLibraryRecord(request, env);
@@ -444,9 +449,9 @@ async function dispatchWorkflow(request, env) {
     return jsonResponse({ ok: false, error: "invalid_request" }, 400, request, env);
   }
   const formats = body.formats ?? ["concise"];
-  if (!Array.isArray(formats) || !formats.length || formats.length > 4 ||
+  if (!Array.isArray(formats) || !formats.length || formats.length !== 1 ||
       formats.some((name) => typeof name !== "string" || name.startsWith("system:") || !Object.hasOwn(PROMPT_FILES, name)) ||
-      new Set(formats).size !== formats.length || !formats.includes("concise")) {
+      new Set(formats).size !== formats.length) {
     return jsonResponse({ ok: false, error: "invalid_request" }, 400, request, env);
   }
   const promptOverrides = body.prompt_overrides ?? {};
@@ -704,7 +709,7 @@ async function saveLibraryRecord(request, env) {
       typeof body.output_language !== "string" || !/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(body.output_language) ||
       !body.summaries || typeof body.summaries !== "object" || Array.isArray(body.summaries) ||
       Object.keys(body.summaries).some((name) => !["concise", "detailed", "key_takeaways", "critical"].includes(name)) ||
-      typeof body.summaries.concise !== "string" || !body.summaries.concise.trim() ||
+      Object.keys(body.summaries).length === 0 ||
       Object.values(body.summaries).some((summary) => typeof summary !== "string" || summary.length > 200_000) ||
       !Array.isArray(body.keywords) || body.keywords.length > 3) {
     return jsonResponse({ ok: false, error: "invalid_record" }, 400, request, env);
@@ -1268,4 +1273,32 @@ function decodeBase64Url(value) {
 function decodeBase64(value) {
   const binary = atob(value);
   return Uint8Array.from(binary, (character) => character.charCodeAt(0));
+}
+
+async function savePrompt(request, env) {
+  if (!isAllowedPagesOrigin(request, env) || !await hasOwnerSession(request, env)) return jsonResponse({ok:false, error:"unauthorized"}, 401, request, env);
+  const body = await readJsonLimited(request).catch(() => null);
+  if (!body || !Object.hasOwn(PROMPT_FILES, body.name) || typeof body.text !== "string" || !isValidPromptTemplate(body.text) || body.text.length > 20000) return jsonResponse({ok:false, error:"invalid_prompt"},400,request,env);
+  const token = await createInstallationToken(env, {contents:"write"});
+  const url = `${GITHUB_API}/repos/${env.REPOSITORY_OWNER}/${env.REPOSITORY_NAME}/contents/${PROMPT_FILES[body.name]}`;
+  const current = await fetch(`${url}?ref=${encodeURIComponent(env.WORKFLOW_REF)}`, {headers:githubHeaders(token)});
+  if (!current.ok) return jsonResponse({ok:false,error:"prompt_read_failed"},502,request,env);
+  const item = await current.json();
+  const content = btoa(Array.from(encoder.encode(body.text), byte => String.fromCharCode(byte)).join(""));
+  const saved = await fetch(url, {method:"PUT", headers:githubHeaders(token), body:JSON.stringify({message:`Update ${body.name} prompt from owner dashboard`, content, sha:item.sha, branch:env.WORKFLOW_REF})});
+  return jsonResponse({ok:saved.ok, ...(saved.ok ? {} : {error:"prompt_save_failed"})}, saved.ok ? 200 : 502, request, env);
+}
+
+async function resendLibrary(request, env) {
+  if (!isAllowedPagesOrigin(request, env) || !await hasOwnerSession(request, env)) return jsonResponse({ok:false,error:"unauthorized"},401,request,env);
+  const body = await readJsonLimited(request).catch(() => null);
+  const ids = body?.video_ids;
+  if (!Array.isArray(ids) || !ids.length || ids.length > 20 || ids.some(id => typeof id !== "string" || !/^[A-Za-z0-9_-]{11}$/.test(id)) || new Set(ids).size !== ids.length) return jsonResponse({ok:false,error:"invalid_selection"},400,request,env);
+  const token = await createInstallationToken(env, {actions:"write", contents:"read"});
+  for (const id of ids) {
+    const archived = await fetch(`${GITHUB_API}/repos/${env.REPOSITORY_OWNER}/${env.REPOSITORY_NAME}/contents/learning-bank/${id}.json.gz?ref=main`, {headers:githubHeaders(token)});
+    if (!archived.ok) return jsonResponse({ok:false,error:archived.status === 404 ? "audio_not_archived" : "archive_unavailable"},409,request,env);
+  }
+  const response = await fetch(`${GITHUB_API}/repos/${env.REPOSITORY_OWNER}/${env.REPOSITORY_NAME}/actions/workflows/resend-library.yml/dispatches`, {method:"POST", headers:githubHeaders(token),body:JSON.stringify({ref:env.WORKFLOW_REF,inputs:{video_ids:JSON.stringify(ids)}})});
+  return jsonResponse({ok:response.ok},response.ok ? 202 : 502,request,env);
 }

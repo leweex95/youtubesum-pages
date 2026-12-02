@@ -328,7 +328,7 @@ test("owner dispatch rejects unsupported modes, formats, and prompt overrides", 
     { youtube_url: "https://youtu.be/jNQXAC9IVRw", request_id: "0123456789abcdef0123456789abcdef", mode: "untrusted" },
     { youtube_url: "https://youtu.be/jNQXAC9IVRw", request_id: "0123456789abcdef0123456789abcdef", output_language: "hu" },
     { youtube_url: "https://youtu.be/jNQXAC9IVRw", request_id: "0123456789abcdef0123456789abcdef", stt_engine: "kaggle-untrusted" },
-    { youtube_url: "https://youtu.be/jNQXAC9IVRw", request_id: "0123456789abcdef0123456789abcdef", formats: ["detailed"] },
+    { youtube_url: "https://youtu.be/jNQXAC9IVRw", request_id: "0123456789abcdef0123456789abcdef", formats: ["concise", "detailed"] },
     { youtube_url: "https://youtu.be/jNQXAC9IVRw", request_id: "0123456789abcdef0123456789abcdef", prompt_overrides: { concise: "missing placeholders" } },
   ]) {
     const response = await handleRequest(new Request("https://bridge.workers.dev/api/dispatch", {
@@ -443,7 +443,7 @@ async function verifyDispatch(dispatchStatus) {
         output_language: "es",
         tts_engine: "edge",
         stt_engine: "kaggle-large-v3-turbo",
-        formats: ["concise", "detailed"],
+        formats: ["concise"],
         prompt_overrides: { concise: "Summary in {output_language}: {transcript}" },
       }),
     });
@@ -476,7 +476,7 @@ async function verifyDispatch(dispatchStatus) {
     assert.deepEqual(JSON.parse(dispatch.inputs.existing_keywords), []);
     assert.match(dispatch.inputs.archive_token, /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
     assert.equal(Object.hasOwn(result, "archive_token"), false);
-    assert.equal(dispatch.inputs.summary_formats, "concise,detailed");
+    assert.equal(dispatch.inputs.summary_formats, "concise");
     assert.deepEqual(JSON.parse(dispatch.inputs.prompt_overrides), {
       concise: "Summary in {output_language}: {transcript}",
     });
@@ -670,5 +670,19 @@ test("caption lookup requires an owner session and only returns availability", a
     assert.deepEqual(await response.json(), { ok: true, availability: "unknown" });
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+test("prompt persistence and resend require the owner and reject malformed changes", async () => {
+  const session = await createSessionToken("leweex95", "74991597", baseEnv);
+  for (const [path, body] of [
+    ["/api/prompts", {name:"../secrets",text:"unsafe"}],
+    ["/api/prompts", {name:"concise",text:"missing placeholders"}],
+    ["/api/library/resend", {video_ids:["../../secrets"]}],
+    ["/api/library/resend", {video_ids:[]}],
+  ]) {
+    const request = token => new Request(`https://bridge.workers.dev${path}`, {method:"POST",headers:{Origin:baseEnv.PAGES_ORIGIN,"Content-Type":"application/json",...(token ? {Authorization:`Bearer ${token}`} : {})},body:JSON.stringify(body)});
+    assert.equal((await handleRequest(request(),baseEnv)).status,401);
+    assert.equal((await handleRequest(request(session.token),baseEnv)).status,400);
   }
 });
