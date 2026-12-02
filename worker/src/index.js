@@ -115,6 +115,9 @@ export async function handleRequest(request, env) {
     return finishOAuth(request, env);
   }
 
+  if (url.pathname === "/api/runner-status" && request.method === "OPTIONS") return preflight(request, env);
+  if (url.pathname === "/api/runner-status" && request.method === "GET") return getRunnerStatus(request, env);
+
   if (url.pathname === "/api/captions") {
     if (request.method === "OPTIONS") return preflight(request, env);
     if (request.method === "POST") return checkCaptions(request, env);
@@ -124,7 +127,7 @@ export async function handleRequest(request, env) {
     return redeploySite(request, env);
   }
 
-  if (["/api/dispatch", "/api/redeploy"].includes(url.pathname) && request.method === "OPTIONS") {
+  if (["/api/dispatch", "/api/redeploy", "/api/runner-status"].includes(url.pathname) && request.method === "OPTIONS") {
     return preflight(request, env);
   }
 
@@ -356,6 +359,19 @@ export function captionAvailability(html, videoId) {
     }
   }
   return "unknown";
+}
+
+async function getRunnerStatus(request, env) {
+  if (!isAllowedPagesOrigin(request, env) || !await hasOwnerSession(request, env)) return jsonResponse({ok:false,error:"unauthorized"},401,request,env);
+  try {
+    const token = await createInstallationToken(env, {actions:"read"});
+    const response = await fetch(`${GITHUB_API}/repos/${env.REPOSITORY_OWNER}/${env.REPOSITORY_NAME}/actions/runners`, {headers:githubHeaders(token), signal:AbortSignal.timeout(8000)});
+    if (!response.ok) return jsonResponse({ok:false,error:"runner_status_unavailable"},502,request,env);
+    const data = await response.json();
+    const runners = Array.isArray(data.runners) ? data.runners : [];
+    const online = runners.some(runner => runner.status === "online" && runner.busy === false);
+    return jsonResponse({ok:true,online},200,request,env);
+  } catch { return jsonResponse({ok:false,error:"runner_status_unavailable"},502,request,env); }
 }
 
 async function checkCaptions(request, env) {
