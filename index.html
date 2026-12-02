@@ -8,8 +8,8 @@
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://youtubesum-submit.csibi-levente14.workers.dev; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
     <meta name="description" content="A personal, multi-stage YouTube workflow: caption retrieval, agentic ChatGPT summarization, optional Kaggle GPU speech recognition and narration, and private email delivery.">
     <title>YouTube Summary Desk · Personal project</title>
-    <link rel="stylesheet" href="styles.css?v=20261202-tabs">
-    <link rel="stylesheet" href="theme.css?v=20261202-tabs">
+    <link rel="stylesheet" href="styles.css?v=20261202-dashboard-polish">
+    <link rel="stylesheet" href="theme.css?v=20261202-dashboard-polish">
     <script src="theme.js" defer></script>
   </head>
   <body class="dashboard">
@@ -114,13 +114,13 @@
               <p id="stt-help" class="option-help">Used when YouTube captions are unavailable or can’t be downloaded. Kaggle uses a private dataset.</p>
               <p id="caption-status" class="option-help" role="status"></p>
               <fieldset id="summary-formats" disabled>
-                <legend>Summary format <button id="open-prompts" type="button" aria-label="Edit summary prompts" title="Edit summary prompts">⚙</button></legend>
+                <legend>Summary format <button id="open-prompts" type="button" aria-label="Edit summary prompts" title="Edit summary prompts"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z"/><path d="m19.4 15 .1.1 1.1.9-1.1 1.9-1.4-.5a7.6 7.6 0 0 1-1.4.8l-.3 1.5h-2.2l-.3-1.5a7.6 7.6 0 0 1-1.5-.8l-1.3.5L10 16l1.1-.9a7 7 0 0 1 0-1.7L10 12.5l1.1-1.9 1.3.5a7.6 7.6 0 0 1 1.5-.8l.3-1.5h2.2l.3 1.5a7.6 7.6 0 0 1 1.4.8l1.4-.5 1.1 1.9-1.1.9a7 7 0 0 1-.1 1.6Z"/></svg></button></legend>
                 <label><input type="radio" name="format" value="concise" checked> Concise</label>
                 <label><input type="radio" name="format" value="detailed"> Detailed</label>
                 <label><input type="radio" name="format" value="key_takeaways"> Key takeaways</label>
                 <label><input type="radio" name="format" value="critical"> Critical analysis</label>
               </fieldset>
-              <p class="option-help format-audio-note">The selected format is included as text and narrated audio.</p>
+              <p class="option-help format-audio-note">The selected format controls the summary and its narration.</p>
             </div>
           </form>
           <p id="setup-note" class="setup-note" role="status" aria-live="polite"></p>
@@ -159,9 +159,9 @@
         <span>Personal tool · owner sign-in required</span>
       </footer>
     </main>
-    <script src="app.js?v=20261202-tabs" defer></script>
-  <dialog id="prompt-panel" aria-labelledby="prompt-panel-title">
-<h2 id="prompt-panel-title">Summary prompts</h2><button id="close-prompts" type="button" aria-label="Close prompt settings">Close</button>
+    <script src="app.js?v=20261202-dashboard-polish" defer></script>
+  <dialog id="prompt-panel" aria-labelledby="prompt-panel-title"><button class="dialog-close" id="close-prompts" type="button" aria-label="Close prompt settings">×</button>
+<h2 id="prompt-panel-title">Summary prompts</h2>
 <label for="prompt-name">Prompt</label><select id="prompt-name"><option value="concise">Concise</option><option value="detailed">Detailed</option><option value="key_takeaways">Key takeaways</option><option value="critical">Critical analysis</option><option value="system:chunk_summary.md">Chunk summary</option><option value="system:chunk_reduction.md">Chunk reduction</option><option value="system:final_synthesis.md">Final synthesis</option></select>
 <label for="prompt-text">Instructions</label><textarea id="prompt-text" rows="18"></textarea>
 <p>Keep template placeholders such as {transcript} intact.</p><button id="save-request-prompt" type="button">Use for this request</button><button id="save-default-prompt" type="button">Save for future runs</button><p id="prompt-feedback" role="status"></p>
