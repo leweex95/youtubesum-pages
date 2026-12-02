@@ -17,6 +17,9 @@ test("request page links to the public walkthrough and starts disabled", async (
   assert.doesNotMatch(html, /id="prompt-editor"/);
   assert.match(html, /type="radio" name="format"/);
   assert.match(html, /The selected format is included as text and narrated audio\./);
+  assert.match(html, /class="tab-bar dashboard-tabs" role="tablist"/);
+  assert.match(html, /id="request-tab" class="tab-button"[^>]*aria-selected="true"/);
+  assert.match(html, /id="library-tab" class="tab-button"[^>]*aria-selected="false"/);
   assert.match(html, /id="progress-panel"/);
   assert.match(html, /id="cancel-request"[^>]*hidden>Cancel request/);
 });

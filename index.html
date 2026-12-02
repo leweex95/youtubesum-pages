@@ -13,7 +13,8 @@
     <script src="theme.js" defer></script>
   </head>
   <body class="dashboard">
-    <main class="shell"><div class="dashboard-tabs"><button id="request-tab" type="button">New summary</button><button id="library-tab" type="button" disabled>My learning bank</button></div><section id="library-panel" hidden><h2>My learning bank</h2><button id="resend-library" type="button" disabled>Resend via email</button><p id="library-feedback" role="status"></p><div id="library-items"></div><button id="library-more" type="button" hidden>Load more</button></section>
+    <main class="shell"><nav class="tab-bar dashboard-tabs" role="tablist" aria-label="Dashboard views"><button id="request-tab" class="tab-button" type="button" role="tab" aria-selected="true" aria-controls="request-panel">New summary</button><button id="library-tab" class="tab-button" type="button" role="tab" aria-selected="false" aria-controls="library-panel" tabindex="-1" disabled>My learning bank</button></nav><section id="library-panel" role="tabpanel" aria-labelledby="library-tab" hidden><h2>My learning bank</h2><button id="resend-library" type="button" disabled>Resend via email</button><p id="library-feedback" role="status"></p><div id="library-items"></div><button id="library-more" type="button" hidden>Load more</button></section>
+      <section id="request-panel" role="tabpanel" aria-labelledby="request-tab">
       <header class="topbar">
         <a class="brand" href="./" aria-label="YouTube Summary Desk home">
           <span class="brand-mark" aria-hidden="true">▶</span>
@@ -151,6 +152,7 @@
           <div><span class="trust-icon" aria-hidden="true">♙</span><span>Owner sign-in required</span></div>
           <div><span class="trust-icon" aria-hidden="true">◷</span><span>PC must be online</span></div>
         </div>
+      </section>
       </section>
 
       <footer>

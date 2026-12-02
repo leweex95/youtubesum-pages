@@ -746,8 +746,8 @@
       libraryFeedback.textContent = result.total ? `${result.total} saved videos` : "No summaries have been archived yet.";
     } catch { libraryFeedback.textContent = "Could not load your bank. Reopen this tab to retry."; }
   }
-  document.getElementById("library-tab").addEventListener("click", () => { if (!ensureSession()) return; libraryPanel.hidden = false; document.querySelector(".hero").hidden = true; loadLibrary(true); });
-  document.getElementById("request-tab").addEventListener("click", () => { libraryPanel.hidden = true; document.querySelector(".hero").hidden = false; });
+  document.getElementById("library-tab").addEventListener("click", () => { if (!ensureSession()) return; libraryPanel.hidden = false; document.getElementById("request-panel").hidden = true; document.getElementById("library-tab").setAttribute("aria-selected", "true"); document.getElementById("request-tab").setAttribute("aria-selected", "false"); document.getElementById("library-tab").removeAttribute("tabindex"); document.getElementById("request-tab").setAttribute("tabindex", "-1"); loadLibrary(true); });
+  document.getElementById("request-tab").addEventListener("click", () => { libraryPanel.hidden = true; document.getElementById("request-panel").hidden = false; document.getElementById("request-tab").setAttribute("aria-selected", "true"); document.getElementById("library-tab").setAttribute("aria-selected", "false"); document.getElementById("request-tab").removeAttribute("tabindex"); document.getElementById("library-tab").setAttribute("tabindex", "-1"); });
   document.getElementById("library-more").addEventListener("click", () => loadLibrary());
   resendLibrary.addEventListener("click", async () => {
     if (!ensureSession() || !selectedHistory.size) return;
