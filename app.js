@@ -759,8 +759,20 @@
       libraryFeedback.textContent = result.total ? `${result.total} saved videos` : "No summaries have been archived yet.";
     } catch { libraryFeedback.textContent = "Could not load your bank. Reopen this tab to retry."; }
   }
-  document.getElementById("library-tab").addEventListener("click", () => { if (!ensureSession()) return; libraryPanel.hidden = false; document.querySelector(".hero").hidden = true; loadLibrary(true); });
-  document.getElementById("request-tab").addEventListener("click", () => { libraryPanel.hidden = true; document.querySelector(".hero").hidden = false; });
+  const libraryTab = document.getElementById("library-tab");
+  const requestTab = document.getElementById("request-tab");
+  const requestPanel = document.getElementById("request-panel");
+  function activateDashboardTab(tab) {
+    const showLibrary = tab === libraryTab;
+    libraryPanel.hidden = !showLibrary;
+    requestPanel.hidden = showLibrary;
+    libraryTab.setAttribute("aria-selected", String(showLibrary));
+    requestTab.setAttribute("aria-selected", String(!showLibrary));
+    libraryTab.tabIndex = showLibrary ? 0 : -1;
+    requestTab.tabIndex = showLibrary ? -1 : 0;
+  }
+  libraryTab.addEventListener("click", () => { if (!ensureSession()) return; activateDashboardTab(libraryTab); loadLibrary(true); });
+  requestTab.addEventListener("click", () => activateDashboardTab(requestTab));
   document.getElementById("library-more").addEventListener("click", () => loadLibrary());
   resendLibrary.addEventListener("click", async () => {
     if (!ensureSession() || !selectedHistory.size) return;
@@ -817,7 +829,8 @@
   });
   signOutButton.addEventListener("click", () => {
     clearSession("Signed out. Sign in again to submit another request.");
-    document.getElementById("library-tab").disabled = true;
+    libraryTab.disabled = true;
+    activateDashboardTab(requestTab);
     libraryPanel.hidden = true;
     document.getElementById("library-items").replaceChildren();
     selectedHistory.clear();
