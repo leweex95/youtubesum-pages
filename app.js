@@ -130,7 +130,7 @@
   function setMessage(message, state = "") {
     note.replaceChildren(document.createTextNode(message));
     note.dataset.state = state;
-    if (state === "error" && message.trim()) showBackendError(`${message}${trackingJob && actionsLink?.href ? `\n\nActions run: ${actionsLink.href}` : ""}`);
+    if (state === "error" && message.trim() && !document.querySelector(".error-toast")) showBackendError(`${message}${trackingJob && actionsLink?.href ? `\n\nActions run: ${actionsLink.href}` : ""}`);
   }
 
   function setBadge(message, state = "") {
