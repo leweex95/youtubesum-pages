@@ -105,12 +105,12 @@
       const dialog = document.createElement("dialog");
       const heading = document.createElement("h2"); heading.textContent = "Backend error details";
       const details = document.createElement("pre"); details.textContent = message;
-      const done = document.createElement("button"); done.textContent = "Close details";
+      const done = document.createElement("button"); done.className = "dialog-close"; done.setAttribute("aria-label", "Close error details"); done.textContent = "×";
       done.addEventListener("click", () => dialog.close());
       dialog.addEventListener("close", () => dialog.remove());
       dialog.append(heading, details, done); document.body.append(dialog); dialog.showModal(); toast.remove();
     });
-    toast.append(close, text, expand); document.body.append(toast);
+    toast.append(text, expand, close); document.body.append(toast);
   }
   const nativeFetch = fetch;
   const backendFetch = async (...args) => {
@@ -130,6 +130,7 @@
   function setMessage(message, state = "") {
     note.replaceChildren(document.createTextNode(message));
     note.dataset.state = state;
+    if (state === "error" && message.trim()) showBackendError(`${message}${trackingJob && actionsLink?.href ? `\n\nActions run: ${actionsLink.href}` : ""}`);
   }
 
   function setBadge(message, state = "") {
@@ -192,11 +193,11 @@
       captionRequest = null;
       captionAvailability = state;
       captionStatus.dataset.state = state === "unknown" ? "error" : "";
-      if (state === "unknown") showBackendError("YouTube caption check failed or returned inconclusive metadata. YouTube may have rejected or restricted the lookup. Speech recognition remains selectable; the runner will check again.");
+      if (state === "unknown") showBackendError("Caption check inconclusive: YouTube responded, but the response contained no usable caption-track metadata. This is different from a failed request. The runner will check again before transcribing.");
       captionStatus.textContent = {
         available: "YouTube captions found. Speech recognition is disabled for this video.",
         unavailable: "No captions found in the quick check. The runner will check again before transcribing.",
-        unknown: "Caption availability could not be verified. The runner will check before transcribing.",
+        unknown: "YouTube did not provide enough caption metadata to confirm availability. The runner will check again before transcribing.",
       }[state];
       updateSpeechControls();
     }, 350);
@@ -216,13 +217,25 @@
     formats.disabled = !SUBMISSIONS_ENABLED;
     submitButton.disabled = !SUBMISSIONS_ENABLED || busy || trackingJob;
     setBadge("OWNER SIGNED IN", "ready");
-    setMessage(SUBMISSIONS_ENABLED
-      ? "Signed in. The Windows runner must be online."
-      : "GitHub sign-in verified. Submissions remain paused until private processing and MP3 email delivery pass an end-to-end check.", "success");
+    setMessage(SUBMISSIONS_ENABLED ? "Signed in." : "GitHub sign-in verified. Submissions remain paused until private processing and MP3 email delivery pass an end-to-end check.", "success");
+    if (SUBMISSIONS_ENABLED) void checkRunnerStatus(token);
     speechControlsLocked = !SUBMISSIONS_ENABLED || busy || trackingJob;
     scheduleCaptionCheck();
     updateRetryControls();
     if (rememberedRequest && !trackingJob) void recoverRequest(token);
+  }
+
+  async function checkRunnerStatus(token) {
+    const status = document.getElementById("runner-status");
+    status.hidden = false; status.textContent = "Windows runner: checking…";
+    try {
+      const response = await backendFetch(`${bridgeOrigin}/api/runner-status`, {headers:{Authorization:`Bearer ${token}`},cache:"no-store"});
+      const result = await response.json();
+      if (!response.ok || !result.ok) throw new Error("status unavailable");
+      status.textContent = result.online ? "Windows runner: online" : "Windows runner: offline";
+      status.dataset.state = result.online ? "ready" : "error";
+      status.title = result.online ? "Ready to process requests." : "Start the Windows PC, then open the GitHub Actions runner app and wait for its status to show Idle/Online.";
+    } catch { status.textContent = "Windows runner: status unavailable"; status.dataset.state = "error"; status.title = "Could not query GitHub Actions runner status. Retry sign-in or check GitHub Actions."; }
   }
 
   function clearSession(message = "") {
@@ -354,7 +367,7 @@
     window.clearTimeout(elapsedTimer);
     renderElapsed();
     progressPanel.dataset.state = "running";
-    setMessage("Request accepted. Waiting for the private Windows runner; an offline queued job may expire after about 24 hours.", "success");
+    setMessage("", "");
     setBadge("REQUEST QUEUED", "ready");
     progressPanel.hidden = false;
     progressSpinner.hidden = false;
@@ -458,7 +471,7 @@
         setBadge("CANCELLING", "ready");
         setMessage("Cancellation requested. Waiting for GitHub Actions to stop the workflow…", "success");
       } else {
-        setMessage(result.message || "Waiting for a status update…", "success");
+        setMessage("", "");
       }
       progressSpinner.hidden = false;
     } catch {
@@ -746,8 +759,8 @@
       libraryFeedback.textContent = result.total ? `${result.total} saved videos` : "No summaries have been archived yet.";
     } catch { libraryFeedback.textContent = "Could not load your bank. Reopen this tab to retry."; }
   }
-  document.getElementById("library-tab").addEventListener("click", () => { if (!ensureSession()) return; libraryPanel.hidden = false; document.getElementById("request-panel").hidden = true; document.getElementById("library-tab").setAttribute("aria-selected", "true"); document.getElementById("request-tab").setAttribute("aria-selected", "false"); document.getElementById("library-tab").removeAttribute("tabindex"); document.getElementById("request-tab").setAttribute("tabindex", "-1"); loadLibrary(true); });
-  document.getElementById("request-tab").addEventListener("click", () => { libraryPanel.hidden = true; document.getElementById("request-panel").hidden = false; document.getElementById("request-tab").setAttribute("aria-selected", "true"); document.getElementById("library-tab").setAttribute("aria-selected", "false"); document.getElementById("request-tab").removeAttribute("tabindex"); document.getElementById("library-tab").setAttribute("tabindex", "-1"); });
+  document.getElementById("library-tab").addEventListener("click", () => { if (!ensureSession()) return; libraryPanel.hidden = false; document.querySelector(".hero").hidden = true; loadLibrary(true); });
+  document.getElementById("request-tab").addEventListener("click", () => { libraryPanel.hidden = true; document.querySelector(".hero").hidden = false; });
   document.getElementById("library-more").addEventListener("click", () => loadLibrary());
   resendLibrary.addEventListener("click", async () => {
     if (!ensureSession() || !selectedHistory.size) return;
