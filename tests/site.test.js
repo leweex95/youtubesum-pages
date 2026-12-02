@@ -28,7 +28,10 @@ test("request bridge is configured and owner submissions are enabled after end-t
   const script = await read("app.js");
   assert.match(script, /const BRIDGE_URL = "https:\/\/youtubesum-submit\.csibi-levente14\.workers\.dev"/);
   assert.match(script, /const SUBMISSIONS_ENABLED = true/);
-  assert.match(script, /The Windows runner must be online/);
+  assert.match(script, /\/api\/runner-status/);
+  assert.match(script, /Windows runner: online/);
+  assert.match(script, /Windows runner: offline/);
+  assert.match(script, /Start the Windows PC, then open the GitHub Actions runner app/);
   assert.match(script, /\/api\/cancel\//);
   assert.match(script, /cancel_token/);
 });
