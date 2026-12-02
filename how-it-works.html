@@ -84,7 +84,7 @@
             </svg>
           </div>
           <p class="diagram-note"><strong>GPU details:</strong> narration currently defaults to Qwen3-TTS on Kaggle with the documented <code>nvidia-t4-x2</code> accelerator. Whisper STT can also run on Kaggle; its accelerator is selected by the Kaggle kernel configuration and is not pinned in this repository. Local Whisper runs on the Windows PC CPU.</p>
-          <p class="diagram-note"><strong>Prompt editing:</strong> the four format prompts are persistent files in the private repository. Use the four “Edit” links in the dashboard’s Prompt templates panel to change their defaults. The three system templates (chunk summary, chunk reduction, final synthesis) are additional inputs used for hierarchical mode. The dashboard’s textareas are request-only overrides and do not rewrite the saved defaults.</p>
+          <p class="diagram-note"><strong>Prompt editing:</strong> the four format prompts are persistent files in the private repository. Open the gear beside Summary format to inspect and edit prompts. The three system templates (chunk summary, chunk reduction, final synthesis) are additional inputs used for hierarchical mode. “Use for this request” applies an override once; “Save for future runs” commits the template to the private repository.</p>
         </section>
 
         <section class="walk-section" aria-labelledby="boundaries-title">
@@ -97,7 +97,7 @@
         </section>
 
         <section class="walk-section" aria-labelledby="prompts-title">
-          <div class="walk-heading"><span class="walk-index">03</span><div><h2 id="prompts-title">Inspect or change the prompts</h2><p>Open this section when you want to review the instructions the summarizer uses. The prompt files live in the private repository; editing and committing one changes the default for later requests.</p></div></div>
+          <div class="walk-heading"><span class="walk-index">03</span><div><h2 id="prompts-title">Inspect or change the prompts</h2><p>Use the gear beside Summary format on the dashboard for the interactive prompt editor, or use these repository links. The prompt files live in the private repository; editing and committing one changes the default for later requests.</p></div></div>
           <div class="prompt-catalog">
             <section aria-labelledby="format-prompts-title">
               <h3 id="format-prompts-title">Summary formats</h3>

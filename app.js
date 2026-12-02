@@ -77,6 +77,7 @@
   let captionTimer = null;
   let captionRequest = null;
   let captionUrl = null;
+  let captionAvailability = "unknown";
   let speechControlsLocked = true;
   const seenProgress = new Set();
 
@@ -91,6 +92,41 @@
     bridgeOrigin = null;
   }
 
+  function showBackendError(message) {
+    const toast = document.createElement("aside");
+    toast.className = "error-toast"; toast.setAttribute("role", "alert");
+    const text = document.createElement("p"); text.textContent = message;
+    const close = document.createElement("button"); close.type = "button"; close.textContent = "×"; close.setAttribute("aria-label", "Dismiss error");
+    const expand = document.createElement("button"); expand.type = "button"; expand.textContent = "Full details";
+    const timer = window.setTimeout(() => toast.remove(), 15000);
+    close.addEventListener("click", () => { window.clearTimeout(timer); toast.remove(); });
+    expand.addEventListener("click", () => {
+      window.clearTimeout(timer);
+      const dialog = document.createElement("dialog");
+      const heading = document.createElement("h2"); heading.textContent = "Backend error details";
+      const details = document.createElement("pre"); details.textContent = message;
+      const done = document.createElement("button"); done.textContent = "Close details";
+      done.addEventListener("click", () => dialog.close());
+      dialog.addEventListener("close", () => dialog.remove());
+      dialog.append(heading, details, done); document.body.append(dialog); dialog.showModal(); toast.remove();
+    });
+    toast.append(close, text, expand); document.body.append(toast);
+  }
+  const nativeFetch = fetch;
+  const backendFetch = async (...args) => {
+    try {
+      const response = await nativeFetch(...args);
+      if (!response.ok) {
+        const body = await response.clone().json().catch(() => ({}));
+        const code = typeof body.error === "string" && /^[A-Za-z0-9_]{1,100}$/.test(body.error) ? body.error : "unspecified_backend_error";
+        showBackendError(`Error code: ${code}\nBackend request failed: ${new URL(String(args[0])).pathname}\nHTTP ${response.status} ${response.statusText}\nCheck the corresponding private Actions run for server logs.`);
+      }
+      return response;
+    } catch (error) {
+      if (error.name !== "AbortError") showBackendError(`Backend connection failed: ${new URL(String(args[0])).pathname}\n${error.name}: ${error.message}`);
+      throw error;
+    }
+  };
   function setMessage(message, state = "") {
     note.replaceChildren(document.createTextNode(message));
     note.dataset.state = state;
@@ -104,7 +140,8 @@
 
   function updateSpeechControls() {
     ttsSelect.disabled = speechControlsLocked;
-    sttSelect.disabled = speechControlsLocked;
+    sttSelect.disabled = speechControlsLocked || captionAvailability === "available";
+    sttSelect.title = captionAvailability === "available" ? "YouTube captions are available, so speech recognition is unnecessary." : "";
   }
 
   function cancelCaptionCheck() {
@@ -117,6 +154,7 @@
   function scheduleCaptionCheck() {
     cancelCaptionCheck();
     captionUrl = null;
+    captionAvailability = "unknown";
     captionStatus.textContent = "";
     try {
       if (sessionToken && SUBMISSIONS_ENABLED) captionUrl = normalizeVideoUrl(input.value.trim());
@@ -135,7 +173,7 @@
       captionTimer = null;
       let state = "unknown";
       try {
-        const response = await fetch(`${bridgeOrigin}/api/captions`, {
+        const response = await backendFetch(`${bridgeOrigin}/api/captions`, {
           method: "POST",
           headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
           body: JSON.stringify({ video_id: new URL(url).searchParams.get("v") }),
@@ -152,10 +190,13 @@
       }
       if (captionRequest !== controller || sessionToken !== token) return;
       captionRequest = null;
+      captionAvailability = state;
+      captionStatus.dataset.state = state === "unknown" ? "error" : "";
+      if (state === "unknown") showBackendError("YouTube caption check failed or returned inconclusive metadata. YouTube may have rejected or restricted the lookup. Speech recognition remains selectable; the runner will check again.");
       captionStatus.textContent = {
-        available: "YouTube captions found. The runner will try them first.",
+        available: "YouTube captions found. Speech recognition is disabled for this video.",
         unavailable: "No captions found in the quick check. The runner will check again before transcribing.",
-        unknown: "",
+        unknown: "Caption availability could not be verified. The runner will check before transcribing.",
       }[state];
       updateSpeechControls();
     }, 350);
@@ -163,6 +204,7 @@
 
   function setAuthenticated(token, expiresAt) {
     sessionToken = token;
+    document.getElementById("library-tab").disabled = false;
     sessionExpiresAt = expiresAt;
     signInButton.hidden = true;
     document.getElementById("sign-in-note").hidden = true;
@@ -375,7 +417,7 @@
   async function pollStatus(requestId, readToken) {
     if (activeRequestId !== requestId) return;
     try {
-      const response = await fetch(`${bridgeOrigin}/api/status/${encodeURIComponent(requestId)}`, {
+      const response = await backendFetch(`${bridgeOrigin}/api/status/${encodeURIComponent(requestId)}`, {
         method: "GET",
         mode: "cors",
         credentials: "omit",
@@ -430,7 +472,7 @@
     cancelButton.disabled = true;
     cancelButton.textContent = "Cancelling…";
     try {
-      const response = await fetch(`${bridgeOrigin}/api/cancel/${encodeURIComponent(activeRequestId)}`, {
+      const response = await backendFetch(`${bridgeOrigin}/api/cancel/${encodeURIComponent(activeRequestId)}`, {
         method: "POST",
         mode: "cors",
         credentials: "omit",
@@ -471,12 +513,13 @@
 
   function submissionOptions() {
     const selectedFormats = Array.from(formats.querySelectorAll('input[name="format"]:checked')).map((item) => item.value);
-    if (!selectedFormats.includes("concise")) throw new Error("Keep Concise selected because MP3 narration uses that format.");
+    if (selectedFormats.length !== 1) throw new Error("Select exactly one summary format.");
     return {
       mode: "auto", output_language: languageSelect.value || "en",
       tts_engine: ttsSelect.value || "qwen-kaggle",
       stt_engine: sttSelect.value || "disabled",
       formats: selectedFormats,
+      prompt_overrides: Object.fromEntries(Object.entries(requestPrompts).filter(([name]) => selectedFormats.includes(name) || name.startsWith("system:"))),
     };
   }
 
@@ -523,7 +566,7 @@
     busy = true;
     setRequestControlsDisabled(true);
     try {
-      const response = await fetch(`${bridgeOrigin}/api/request/${requestId}`, {
+      const response = await backendFetch(`${bridgeOrigin}/api/request/${requestId}`, {
         headers: { Authorization: `Bearer ${token}` },
         cache: "no-store",
         redirect: "error",
@@ -593,7 +636,7 @@
       }
       const requestId = rememberedRequest?.id || crypto.randomUUID().replaceAll("-", "").toLowerCase();
       if (!rememberedRequest) rememberRequest(requestId, fingerprint);
-      const response = await fetch(`${bridgeOrigin}/api/dispatch`, {
+      const response = await backendFetch(`${bridgeOrigin}/api/dispatch`, {
         method: "POST",
         mode: "cors",
         credentials: "omit",
@@ -618,6 +661,7 @@
         setMessage(`The bridge could not confirm submission (HTTP ${response.status}${code}). Check Actions before retrying or running it manually.`, "error");
       } else if (startTracking(requestId, result)) {
         input.value = "";
+        for (const name of Object.keys(requestPrompts)) delete requestPrompts[name];
         scheduleCaptionCheck();
       } else {
         dispatchRecovery.hidden = false;
@@ -659,7 +703,7 @@
     document.getElementById("redeploy-feedback").hidden = false;
     status.textContent = "Requesting site publish…";
     try {
-      const response = await fetch(`${bridgeOrigin}/api/redeploy`, {
+      const response = await backendFetch(`${bridgeOrigin}/api/redeploy`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
         redirect: "error",
@@ -677,8 +721,95 @@
     }
   });
   signInButton.addEventListener("click", startSignIn);
+  const selectedHistory = new Set();
+  let libraryOffset = 0;
+  const libraryPanel = document.getElementById("library-panel");
+  const libraryFeedback = document.getElementById("library-feedback");
+  const resendLibrary = document.getElementById("resend-library");
+  async function loadLibrary(reset = false) {
+    if (!ensureSession()) return;
+    if (reset) { libraryOffset = 0; selectedHistory.clear(); document.getElementById("library-items").replaceChildren(); resendLibrary.disabled = true; }
+    libraryFeedback.textContent = "Loading…";
+    try {
+      const response = await backendFetch(`${bridgeOrigin}/api/library?offset=${libraryOffset}`, {headers:{Authorization:`Bearer ${sessionToken}`},cache:"no-store"});
+      const result = await response.json();
+      if (!response.ok || !result.ok) throw new Error();
+      for (const item of result.items) {
+        const row = document.createElement("label");
+        const check = document.createElement("input"); check.type = "checkbox";
+        check.addEventListener("change", () => { if (check.checked) selectedHistory.add(item.video_id); else selectedHistory.delete(item.video_id); resendLibrary.disabled = !selectedHistory.size; });
+        row.append(check, document.createTextNode(`${item.title} · ${item.summarized_at} · ${(item.keywords || []).join(", ")}`));
+        document.getElementById("library-items").append(row);
+      }
+      libraryOffset = result.next_offset;
+      document.getElementById("library-more").hidden = libraryOffset === null;
+      libraryFeedback.textContent = result.total ? `${result.total} saved videos` : "No summaries have been archived yet.";
+    } catch { libraryFeedback.textContent = "Could not load your bank. Reopen this tab to retry."; }
+  }
+  document.getElementById("library-tab").addEventListener("click", () => { if (!ensureSession()) return; libraryPanel.hidden = false; document.querySelector(".hero").hidden = true; loadLibrary(true); });
+  document.getElementById("request-tab").addEventListener("click", () => { libraryPanel.hidden = true; document.querySelector(".hero").hidden = false; });
+  document.getElementById("library-more").addEventListener("click", () => loadLibrary());
+  resendLibrary.addEventListener("click", async () => {
+    if (!ensureSession() || !selectedHistory.size) return;
+    resendLibrary.disabled = true;
+    try {
+      const response = await backendFetch(`${bridgeOrigin}/api/library/resend`, {method:"POST",headers:{Authorization:`Bearer ${sessionToken}`,"Content-Type":"application/json"},body:JSON.stringify({video_ids:[...selectedHistory]})});
+      const result = await response.json();
+      if (!response.ok) {
+        if (result.error === "audio_not_archived") { libraryFeedback.textContent = "A selected video predates audio archival. Its audio must be recovered from the Windows runner before it can be resent."; resendLibrary.disabled = false; return; }
+        throw new Error();
+      }
+      libraryFeedback.textContent = "Resend queued. The private workflow will email your saved results.";
+    } catch { libraryFeedback.textContent = "Resend could not be confirmed. Check Actions before retrying."; }
+  });
+  const requestPrompts = {};
+  let defaultPrompts = {};
+  const promptPanel = document.getElementById("prompt-panel");
+  const promptName = document.getElementById("prompt-name");
+  const promptText = document.getElementById("prompt-text");
+  const promptFeedback = document.getElementById("prompt-feedback");
+  function showPrompt() { promptText.value = requestPrompts[promptName.value] ?? defaultPrompts[promptName.value] ?? ""; }
+  document.getElementById("open-prompts").addEventListener("click", async () => {
+    if (!ensureSession() || busy || trackingJob) return;
+    promptPanel.showModal();
+    promptFeedback.textContent = "Loading prompts…";
+    try {
+      const response = await backendFetch(`${bridgeOrigin}/api/prompts`, {headers:{Authorization:`Bearer ${sessionToken}`}, cache:"no-store"});
+      const result = await response.json();
+      if (!response.ok || !result.ok) throw new Error();
+      defaultPrompts = result.prompts;
+      showPrompt();
+      promptFeedback.textContent = "";
+    } catch { promptFeedback.textContent = "Could not load prompts. Close and reopen to retry."; }
+  });
+  document.getElementById("close-prompts").addEventListener("click", () => promptPanel.close());
+  promptName.addEventListener("change", showPrompt);
+  document.getElementById("save-request-prompt").addEventListener("click", () => {
+    if (!promptText.value.trim()) { promptFeedback.textContent = "Instructions cannot be empty."; return; }
+    requestPrompts[promptName.value] = promptText.value;
+    promptFeedback.textContent = "Saved for the next accepted request only.";
+  });
+  document.getElementById("save-default-prompt").addEventListener("click", async (event) => {
+    if (!ensureSession() || !promptText.value.trim()) return;
+    event.target.disabled = true;
+    try {
+      const response = await backendFetch(`${bridgeOrigin}/api/prompts`, {method:"POST", headers:{Authorization:`Bearer ${sessionToken}`, "Content-Type":"application/json"}, body:JSON.stringify({name:promptName.value,text:promptText.value})});
+      const result = await response.json();
+      if (!response.ok || !result.ok) throw new Error();
+      defaultPrompts[promptName.value] = promptText.value;
+      delete requestPrompts[promptName.value];
+      promptFeedback.textContent = "Default committed to the private repository.";
+    } catch { promptFeedback.textContent = "Default was not saved. Your text is preserved; retry when the bridge is available."; }
+    finally { event.target.disabled = false; }
+  });
   signOutButton.addEventListener("click", () => {
     clearSession("Signed out. Sign in again to submit another request.");
+    document.getElementById("library-tab").disabled = true;
+    libraryPanel.hidden = true;
+    document.getElementById("library-items").replaceChildren();
+    selectedHistory.clear();
+    for (const name of Object.keys(requestPrompts)) delete requestPrompts[name];
+    defaultPrompts = {}; promptText.value = ""; promptPanel.close();
   });
   input.addEventListener("input", scheduleCaptionCheck);
   form.addEventListener("submit", submitRequest);

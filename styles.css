@@ -325,3 +325,16 @@ footer a { font-size: 12px; }
 .actions-button { display: inline-flex; min-height: 36px; align-items: center; gap: 6px; padding: 0 12px; border: 1px solid var(--line); border-radius: 5px; font-size: 12px; font-weight: 650; text-decoration: none; }
 .actions-button:hover { border-color: var(--green); color: var(--green); }
 @media (max-width: 560px) { .progress-actions { margin-inline-start: 0; } }
+
+#prompt-panel { position: fixed; inset: 0 0 0 auto; margin: 0; box-sizing: border-box; height: 100dvh; max-height: 100dvh; width: min(540px, 100vw); color: var(--text); background: var(--panel); border: 1px solid var(--line); padding: 24px; overflow-y: auto; }
+#prompt-panel::backdrop { background: #0008; }
+#prompt-panel textarea, #prompt-panel select { width: 100%; box-sizing: border-box; margin-block: 10px; }
+#prompt-panel textarea { min-height: 45vh; }
+
+#library-items label { display: block; padding: 10px; border-bottom: 1px solid var(--line); }
+.dashboard-tabs { display: flex; gap: 8px; margin-bottom: 10px; }
+
+.error-toast { position: fixed; right: 20px; bottom: 20px; z-index: 100; width: min(380px, calc(100vw - 40px)); padding: 16px; background: #351c23; color: #ffe4e4; border: 1px solid #ef6677; border-radius: 10px; box-shadow: 0 5px 25px #0006; }
+.error-toast p { max-height: 100px; overflow: hidden; white-space: pre-wrap; }
+#caption-status[data-state="error"] { color: #f27b86; }
+dialog pre { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 80vw; }
