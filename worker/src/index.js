@@ -29,6 +29,7 @@ const PROGRESS_STATES = Object.freeze({
   email_sent: ["pending", "Email sent (SMTP accepted)"],
   email_failed: ["failure", "Email delivery failed"],
   failed: ["failure", "Processing failed"],
+  summarizer_failed: ["failure", "Summarizer produced no result report. Open this run’s Actions step for sanitized CLI diagnostics."],
   caption_download_failed: ["failure", "Caption download failed. Choose a Whisper engine under Speech to text and try again."],
   captions_missing: ["failure", "No usable captions. Choose a Whisper engine under Speech to text and try again."],
   transcription_failed: ["failure", "Whisper couldn’t transcribe the audio. Open Actions for details."],
