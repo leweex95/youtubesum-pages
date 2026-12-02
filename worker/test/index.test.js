@@ -578,6 +578,23 @@ async function verifyDispatch(dispatchStatus) {
     assert.equal(status.status, 200);
     assert.equal(statusResult.state, "running");
     assert.equal(statusResult.message, "Summary generated");
+
+    const summarizerFailure = await handleRequest(new Request("https://bridge.workers.dev/api/progress", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${dispatch.inputs.status_token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        request_id: "0123456789abcdef0123456789abcdef",
+        run_id: "123",
+        state: "summarizer_failed",
+      }),
+    }), env);
+    assert.equal(summarizerFailure.status, 202);
+    assert.equal(commitStatuses[0].state, "failure");
+    assert.equal(commitStatuses[0].description, "Summarizer produced no result report. Open this run’s Actions step for sanitized CLI diagnostics.");
+
     const recovered = await handleRequest(new Request(
       `https://bridge.workers.dev/api/request/${result.request_id}`,
       { headers: { Origin: env.PAGES_ORIGIN, Authorization: `Bearer ${session.token}` } },
@@ -615,6 +632,7 @@ async function verifyDispatch(dispatchStatus) {
       { actions: "write" },
       { actions: "read", statuses: "write" },
       { actions: "read", statuses: "read" },
+      { actions: "read", statuses: "write" },
       { actions: "read", statuses: "read" },
       { contents: "read" },
     ]);
