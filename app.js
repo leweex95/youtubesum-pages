@@ -127,10 +127,11 @@
       throw error;
     }
   };
-  function setMessage(message, state = "") {
+  function setMessage(message, state = "", errorActionsUrl = "") {
     note.replaceChildren(document.createTextNode(message));
     note.dataset.state = state;
-    if (state === "error" && message.trim() && !document.querySelector(".error-toast")) showBackendError(`${message}${trackingJob && actionsLink?.href ? `\n\nActions run: ${actionsLink.href}` : ""}`);
+    const actionsUrl = errorActionsUrl || (trackingJob ? actionsLink?.href : "");
+    if (state === "error" && message.trim() && !document.querySelector(".error-toast")) showBackendError(`${message}${actionsUrl ? `\n\nActions run: ${actionsUrl}` : ""}`);
   }
 
   function setBadge(message, state = "") {
@@ -422,7 +423,7 @@
     const isSuccessful = state === "complete" || state === "cancelled";
     setBadge(state === "complete" ? "COMPLETE" : state === "cancelled" ? "CANCELLED" : "FAILED", isSuccessful ? "ready" : "error");
     addProgress(message, state);
-    setMessage(message, isSuccessful ? "success" : "error");
+    setMessage(message, isSuccessful ? "success" : "error", isSuccessful ? "" : actionsLink?.href);
     if (sessionToken && Date.now() < sessionExpiresAt) setRequestControlsDisabled(false);
     else setFormLocked(false);
   }
