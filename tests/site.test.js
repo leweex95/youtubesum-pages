@@ -12,8 +12,11 @@ test("request page links to the public walkthrough and starts disabled", async (
   assert.match(html, /id="submit-request"[^>]*disabled/);
   assert.doesNotMatch(html, /id="summary-mode"/);
   assert.match(html, /id="stt-engine"/);
+  assert.match(html, /id="open-prompts"/);
+  assert.match(html, /id="prompt-panel"/);
   assert.doesNotMatch(html, /id="prompt-editor"/);
-  assert.match(html, /The emailed MP3 narrates the Concise summary; other selected formats are included as text\./);
+  assert.match(html, /type="radio" name="format"/);
+  assert.match(html, /The selected format is included as text and narrated audio\./);
   assert.match(html, /id="progress-panel"/);
   assert.match(html, /id="cancel-request"[^>]*hidden>Cancel request/);
 });
