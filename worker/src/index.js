@@ -364,9 +364,18 @@ export function captionAvailability(html, videoId) {
 
 async function getRunnerStatus(request, env) {
   if (!isAllowedPagesOrigin(request, env) || !await hasOwnerSession(request, env)) return jsonResponse({ok:false,error:"unauthorized"},401,request,env);
+  let token;
   try {
-    const token = await createInstallationToken(env, {actions:"read"});
+    token = await createInstallationToken(env, {administration:"read"});
+  } catch (error) {
+    if (error.status === 403 || error.status === 422) {
+      return jsonResponse({ok:false,error:"runner_permission_missing"},503,request,env);
+    }
+    return jsonResponse({ok:false,error:"runner_status_unavailable"},502,request,env);
+  }
+  try {
     const response = await fetch(`${GITHUB_API}/repos/${env.REPOSITORY_OWNER}/${env.REPOSITORY_NAME}/actions/runners`, {headers:githubHeaders(token), signal:AbortSignal.timeout(8000)});
+    if (response.status === 403) return jsonResponse({ok:false,error:"runner_permission_missing"},503,request,env);
     if (!response.ok) return jsonResponse({ok:false,error:"runner_status_unavailable"},502,request,env);
     const data = await response.json();
     const runners = Array.isArray(data.runners) ? data.runners : [];
@@ -621,7 +630,11 @@ async function createInstallationToken(env, permissions = { actions: "write" }) 
       permissions,
     }),
   });
-  if (!response.ok) throw new Error("installation_token_failed");
+  if (!response.ok) {
+    const error = new Error("installation_token_failed");
+    error.status = response.status;
+    throw error;
+  }
   const result = await response.json().catch(() => ({}));
   if (typeof result.token !== "string" || !result.token) throw new Error("installation_token_failed");
   return result.token;

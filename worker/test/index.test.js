@@ -691,6 +691,60 @@ test("caption lookup requires an owner session and only returns availability", a
   }
 });
 
+test("runner status uses Administration read and reports a missing app permission clearly", async () => {
+  const generated = await crypto.subtle.generateKey(
+    { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: Uint8Array.of(1, 0, 1), hash: "SHA-256" },
+    true,
+    ["sign", "verify"],
+  );
+  const pkcs8 = Buffer.from(await crypto.subtle.exportKey("pkcs8", generated.privateKey));
+  const privateKey = createPrivateKey({ key: pkcs8, format: "der", type: "pkcs8" }).export({ format: "pem", type: "pkcs1" }).toString();
+  const env = { ...baseEnv, GITHUB_APP_PRIVATE_KEY: privateKey };
+  const session = await createSessionToken("leweex95", "74991597", env);
+  const request = () => new Request("https://bridge.workers.dev/api/runner-status", {
+    headers: { Origin: env.PAGES_ORIGIN, Authorization: `Bearer ${session.token}` },
+  });
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  try {
+    globalThis.fetch = async (input, init = {}) => {
+      const url = String(input);
+      calls.push({ url, init });
+      if (url.endsWith("/app/installations/67890/access_tokens")) {
+        assert.deepEqual(JSON.parse(init.body).permissions, { administration: "read" });
+        return Response.json({ token: "temporary-installation-token" }, { status: 201 });
+      }
+      if (url.endsWith("/actions/runners")) return Response.json({ runners: [{ status: "online", busy: false }] });
+      throw new Error(`Unexpected GitHub request: ${url}`);
+    };
+    let response = await handleRequest(request(), env);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { ok: true, online: true });
+    assert.equal(calls.filter(({ url }) => url.endsWith("/actions/runners")).length, 1);
+
+    globalThis.fetch = async (input, init = {}) => {
+      const url = String(input);
+      if (url.endsWith("/app/installations/67890/access_tokens")) return new Response("{}", { status: 422 });
+      throw new Error(`Unexpected GitHub request: ${url}`);
+    };
+    response = await handleRequest(request(), env);
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), { ok: false, error: "runner_permission_missing" });
+
+    globalThis.fetch = async (input) => {
+      if (String(input).endsWith("/app/installations/67890/access_tokens")) {
+        return Response.json({ token: "temporary-installation-token" }, { status: 201 });
+      }
+      return new Response("{}", { status: 403 });
+    };
+    response = await handleRequest(request(), env);
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), { ok: false, error: "runner_permission_missing" });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("prompt persistence and resend require the owner and reject malformed changes", async () => {
   const session = await createSessionToken("leweex95", "74991597", baseEnv);
   for (const [path, body] of [
