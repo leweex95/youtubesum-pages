@@ -121,6 +121,7 @@
         const code = typeof body.error === "string" && /^[A-Za-z0-9_]{1,100}$/.test(body.error) ? body.error : "unspecified_backend_error";
         const requestPath = new URL(String(args[0])).pathname;
         if (response.status === 401) showBackendError(`Your sign-in session expired or is no longer valid. Sign in again before continuing.\nBackend request: ${requestPath}\nHTTP 401 ${response.statusText}`);
+        else if (code === "runner_permission_missing") showBackendError("GitHub runner status needs one permission: the youtubesum GitHub App needs Repository Administration: Read on the private youtubesum repository. After adding it in GitHub App settings, update the app installation.\nBackend request: /api/runner-status");
         else showBackendError(`Error code: ${code}\nBackend request failed: ${requestPath}\nHTTP ${response.status} ${response.statusText}\nCheck the corresponding private Actions run for server logs.`);
       }
       return response;
@@ -234,11 +235,17 @@
     try {
       const response = await backendFetch(`${bridgeOrigin}/api/runner-status`, {headers:{Authorization:`Bearer ${token}`},cache:"no-store"});
       const result = await response.json();
+      if (result.error === "runner_permission_missing") {
+        status.textContent = "Windows runner: permission needed";
+        status.dataset.state = "error";
+        status.title = "The youtubesum GitHub App needs Repository Administration: Read. After adding it, update the app installation and sign in again.";
+        return;
+      }
       if (!response.ok || !result.ok) throw new Error("status unavailable");
       status.textContent = result.online ? "Windows runner: online" : "Windows runner: offline";
       status.dataset.state = result.online ? "ready" : "error";
       status.title = result.online ? "Ready to process requests." : "Start the Windows PC, then open the GitHub Actions runner app and wait for its status to show Idle/Online.";
-    } catch { status.textContent = "Windows runner: status unavailable"; status.dataset.state = "error"; status.title = "Could not query GitHub Actions runner status. Retry sign-in or check GitHub Actions."; }
+    } catch { status.textContent = "Windows runner: check failed"; status.dataset.state = "error"; status.title = "Could not query GitHub Actions for runner status. The details are in the error popup."; }
   }
 
   function clearSession(message = "", showAsError = false) {
@@ -534,7 +541,7 @@
     return {
       mode: "auto", output_language: languageSelect.value || "en",
       tts_engine: ttsSelect.value || "qwen-kaggle",
-      stt_engine: sttSelect.value || "disabled",
+      stt_engine: captionAvailability === "available" ? "disabled" : (sttSelect.value || "disabled"),
       formats: selectedFormats,
       prompt_overrides: Object.fromEntries(Object.entries(requestPrompts).filter(([name]) => selectedFormats.includes(name) || name.startsWith("system:"))),
     };

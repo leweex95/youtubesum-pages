@@ -332,6 +332,7 @@ footer a { font-size: 12px; }
 #prompt-panel textarea { min-height: 45vh; }
 
 #library-items label { display: block; padding: 10px; border-bottom: 1px solid var(--line); }
+.dashboard .brand { margin-left: 9px; }
 .dashboard-intro { position: relative; margin: 0 0 6px; padding: 10px 0 8px; border-bottom: 1px solid rgba(255,255,255,.09); text-align: left; }
 .dashboard-intro .hero-copy { max-width: 1000px; }
 .dashboard-intro h1 { margin: 6px 0; font-size: clamp(36px, 3.2vw, 42px); }
@@ -362,8 +363,9 @@ body.dashboard footer { padding: 12px 0 18px; }
 dialog pre { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 80vw; }
 
 #summary-formats { align-items: center; }
-#summary-formats .format-legend { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 12px; padding: 0 3px; color: var(--muted); }
-#open-prompts { display: inline-grid; flex: 0 0 26px; place-items: center; width: 26px; min-height: 26px; height: 26px; margin: 0; padding: 4px; border: 1px solid var(--line); border-radius: 7px; color: var(--muted); background: transparent; cursor: pointer; }
+#summary-formats .format-legend { display: inline-flex; width: auto; align-items: center; justify-content: flex-start; gap: 8px; padding: 0 3px; color: var(--muted); }
+#summary-formats .format-audio-note { flex: 0 0 100%; margin: 0 3px 4px; line-height: 1.35; }
+#open-prompts { display: inline-grid; flex: 0 0 24px; place-items: center; width: 24px; min-height: 24px; height: 24px; margin: 0; padding: 4px; border: 1px solid var(--line); border-radius: 7px; color: var(--muted); background: transparent; cursor: pointer; }
 #open-prompts:hover, #open-prompts:focus-visible { color: var(--green); border-color: var(--green); background: var(--panel-soft); }
 #open-prompts svg { display: block; width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 @media (max-width: 760px) {
