@@ -353,11 +353,13 @@ body.dashboard .request-panel .request-card { padding: 10px 18px; }
 .error-toast { position: fixed; right: 20px; bottom: 20px; z-index: 100; width: min(380px, calc(100vw - 40px)); padding: 16px; background: #351c23; color: #ffe4e4; border: 1px solid #ef6677; border-radius: 10px; box-shadow: 0 5px 25px #0006; }
 .error-toast p { max-height: 100px; overflow: hidden; white-space: pre-wrap; }
 #caption-status[data-state="error"] { color: #f27b86; }
+#caption-status[data-state="warning"] { color: #e7bd72; }
 dialog pre { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 80vw; }
 
-#summary-formats { align-items: center; }
-#summary-formats .format-legend { display: inline-flex; width: auto; align-items: center; justify-content: flex-start; gap: 8px; padding: 0 3px; color: var(--muted); }
-#summary-formats .format-audio-note { flex: 0 0 100%; margin: 0 3px 4px; line-height: 1.35; }
+#summary-formats { border: 1px solid var(--line); border-radius: 8px; }
+#summary-formats .summary-format-heading { display: flex; min-height: 24px; align-items: center; justify-content: space-between; gap: 12px; color: var(--muted); font-size: 12px; font-weight: 650; }
+#summary-format-options { display: block; min-width: 0; margin: 0; padding: 0; border: 0; }
+#summary-formats .format-audio-note { margin: 4px 3px 8px; line-height: 1.35; }
 #open-prompts { display: inline-grid; flex: 0 0 24px; place-items: center; width: 24px; min-height: 24px; height: 24px; margin: 0; padding: 4px; border: 1px solid var(--line); border-radius: 7px; color: var(--muted); background: transparent; cursor: pointer; }
 #open-prompts:hover, #open-prompts:focus-visible { color: var(--green); border-color: var(--green); background: var(--panel-soft); }
 #open-prompts svg { display: block; width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }

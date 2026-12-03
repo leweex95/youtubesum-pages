@@ -383,10 +383,10 @@ footer a:hover { color: var(--green); }
 }
 #sign-in-note { margin: 0 0 12px; padding: 11px 13px; border: 1px solid var(--green-line); border-radius: 8px; background: var(--green-soft); color: var(--text); font-size: 14px; font-weight: 560; line-height: 1.5; }
 .dashboard :is(input, select):disabled { border-color: var(--line-strong); background: var(--panel-raised); color: var(--muted); opacity: 1; }
-.dashboard #summary-formats:disabled { color: var(--text); border-color: var(--line-strong); background: color-mix(in srgb, var(--panel-raised) 72%, transparent); }
-.dashboard #summary-formats:disabled .format-legend { color: var(--text); }
-.dashboard #summary-formats:disabled label { color: var(--text); }
-.dashboard #summary-formats:disabled input { opacity: 1; accent-color: var(--green); }
+.dashboard #summary-formats[data-disabled="true"] { color: var(--text); border-color: var(--line-strong); background: color-mix(in srgb, var(--panel-raised) 72%, transparent); }
+.dashboard #summary-formats[data-disabled="true"] .summary-format-heading { color: var(--text); }
+.dashboard #summary-formats[data-disabled="true"] label { color: var(--text); }
+.dashboard #summary-formats[data-disabled="true"] input { opacity: 1; accent-color: var(--green); }
 .dashboard .request-options select:disabled { cursor: not-allowed; }
 .dashboard .request-row input:disabled { cursor: not-allowed; }
 .dashboard #setup-note:empty { margin: 0; }
@@ -397,10 +397,11 @@ footer a:hover { color: var(--green); }
 .dashboard .request-options select { min-height: 36px; }
 .dashboard .request-options fieldset { gap: 6px 12px; padding: 8px 12px; }
 .dashboard .request-panel .request-card { width: 100%; }
-.dashboard .request-options #summary-formats { position: relative; display: block; min-width: 0; padding: 8px 12px 10px; }
-.dashboard #summary-formats .format-legend { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 12px; padding: 0 4px; font-size: 12px; }
-.dashboard #summary-formats #open-prompts { position: static; flex: 0 0 auto; margin: 0; }
-.dashboard #summary-formats .format-audio-note { margin: 0 0 8px; line-height: 1.35; }
+.dashboard .request-options #summary-formats { display: block; min-width: 0; padding: 8px 12px 10px; }
+.dashboard #summary-formats .summary-format-heading { width: 100%; }
+.dashboard #summary-formats #open-prompts { position: static; flex: 0 0 24px; margin: 0; }
+.dashboard #summary-formats .format-audio-note { margin: 4px 0 8px; line-height: 1.35; }
+.dashboard #summary-format-options:disabled { color: var(--text); }
 .dashboard #summary-formats .format-choices { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 20px; }
 .dashboard #summary-formats .format-choices label { display: inline-flex; align-items: center; gap: 7px; margin: 0; font-size: 12px; white-space: nowrap; }
 .dashboard #summary-formats .format-choices input[type="radio"] { width: 15px; height: 15px; margin: 0; }

@@ -20,6 +20,7 @@
   const captionStatus = document.getElementById("caption-status");
   const redeployButton = document.getElementById("redeploy-site");
   const formats = document.getElementById("summary-formats");
+  const formatOptions = document.getElementById("summary-format-options");
   const dispatchRecovery = document.getElementById("dispatch-recovery");
   const progressPanel = document.getElementById("progress-panel");
   const progressSpinner = document.getElementById("progress-spinner");
@@ -27,6 +28,11 @@
   const progressFeed = document.getElementById("progress-feed");
   const cancelButton = document.getElementById("cancel-request");
   const actionsLink = document.getElementById("actions-link");
+
+  function setSummaryFormatsDisabled(disabled) {
+    formatOptions.disabled = disabled;
+    formats.dataset.disabled = String(disabled);
+  }
 
   let bridgeOrigin = null;
   let sessionToken = null;
@@ -226,21 +232,22 @@
       captionRequest = null;
       captionChecking = false;
       captionAvailability = state;
-      captionStatus.dataset.state = ["unknown", "blocked", "lookup_failed"].includes(state) ? "error" : "";
+      captionStatus.dataset.state = state === "unknown" ? "warning" : ["blocked", "lookup_failed"].includes(state) ? "error" : "";
       const blockReasons = {
+        http_401: "HTTP 401 authentication required",
         http_403: "HTTP 403 access denied",
         http_429: "HTTP 429 rate limited",
+        access_denied: "YouTube denied access to the caption lookup",
         consent_required: "YouTube consent page",
         bot_check: "YouTube automated-traffic check",
       };
       if (state === "blocked") showBackendError(`YouTube blocked the caption lookup (${blockReasons[reason] || "access was denied"}). The runner will check captions again before transcribing.`);
-      if (state === "unknown") showBackendError("YouTube returned no usable caption-track metadata after watch-page, embed-player, and player API checks. No explicit block was detected; the runner will check captions again before transcribing.");
       if (state === "lookup_failed") showBackendError("The caption lookup request failed before it could confirm a result. This does not indicate that YouTube blocked the check. The runner will check captions before transcribing.");
       captionStatus.textContent = {
         available: "YouTube captions found. Speech recognition is disabled for this video.",
         unavailable: "No captions found in the quick check. The runner will check again before transcribing.",
         blocked: `YouTube blocked the caption check (${blockReasons[reason] || "access denied"}). The runner will check again before transcribing.`,
-        unknown: "Caption lookup returned no usable track metadata after fallback checks. No explicit block was detected; the runner will verify before transcribing.",
+        unknown: "Caption availability could not be confirmed. YouTube did not explicitly block the check; the runner will retry before transcribing.",
         lookup_failed: "Caption lookup could not reach a result. This is not a confirmed YouTube block; the runner will verify before transcribing.",
       }[state];
       updateSpeechControls();
@@ -259,7 +266,7 @@
     redeployButton.disabled = redeploying;
     redeployButton.title = "Redeploy site";
     languageSelect.disabled = !SUBMISSIONS_ENABLED;
-    formats.disabled = !SUBMISSIONS_ENABLED;
+    setSummaryFormatsDisabled(!SUBMISSIONS_ENABLED);
     updateSubmitControl();
     setBadge("Owner signed in", "ready");
     setMessage(SUBMISSIONS_ENABLED ? "" : "GitHub sign-in verified. Submissions remain paused until private processing and MP3 email delivery pass an end-to-end check.", SUBMISSIONS_ENABLED ? "" : "success");
@@ -332,7 +339,7 @@
     redeployButton.title = "Sign in to redeploy the site";
     document.getElementById("redeploy-feedback").hidden = true;
     languageSelect.disabled = true;
-    formats.disabled = true;
+    setSummaryFormatsDisabled(true);
     submitButton.disabled = true;
     dispatchRecovery.hidden = true;
     if (bridgeOrigin) {
@@ -470,7 +477,7 @@
     languageSelect.disabled = input.disabled;
     speechControlsLocked = input.disabled;
     updateSpeechControls();
-    formats.disabled = paused || disabled || !sessionToken;
+    setSummaryFormatsDisabled(paused || disabled || !sessionToken);
     updateSubmitControl(disabled);
   }
 
@@ -882,6 +889,7 @@
   const defaultPromptButton = document.getElementById("save-default-prompt");
   let promptLoadPromise = null;
   let promptsLoaded = false;
+  let protectedPlaceholderAttempt = false;
 
   function requiredPromptTokens(name = promptName.value) {
     return new Set((defaultPrompts[name]?.match(/\{[a-z][a-z0-9_]*\}/g) || []));
@@ -893,7 +901,9 @@
     const present = new Set(text.match(/\{[a-z][a-z0-9_]*\}/g) || []);
     const missing = [...required].filter(token => !present.has(token));
     const unsupported = [...present].filter(token => !required.has(token));
-    const problem = !text.trim()
+    const problem = protectedPlaceholderAttempt
+      ? "Required placeholders are protected. Edit the instruction text around them instead."
+      : !text.trim()
       ? "Instructions cannot be empty."
       : text.length > 6000
         ? "Instructions must be 6,000 characters or fewer."
@@ -916,9 +926,31 @@
 
   function showPrompt() {
     promptText.value = requestPrompts[promptName.value] ?? defaultPrompts[promptName.value] ?? "";
+    protectedPlaceholderAttempt = false;
     promptFeedback.textContent = "";
     validatePrompt();
   }
+
+  promptText.addEventListener("beforeinput", (event) => {
+    const start = promptText.selectionStart;
+    const end = promptText.selectionEnd;
+    const inputType = event.inputType || "";
+    let editStart = start;
+    let editEnd = end;
+    if (start === end && inputType === "deleteContentBackward") editStart = Math.max(0, start - 1);
+    else if (start === end && inputType === "deleteContentForward") editEnd = Math.min(promptText.value.length, end + 1);
+    const touchesRequiredToken = [...requiredPromptTokens()].some((token) => {
+      const index = promptText.value.indexOf(token);
+      if (index < 0) return false;
+      const tokenEnd = index + token.length;
+      if (start === end && !inputType.startsWith("delete")) return start > index && start < tokenEnd;
+      return editStart < tokenEnd && editEnd > index;
+    });
+    if (!touchesRequiredToken) return;
+    event.preventDefault();
+    protectedPlaceholderAttempt = true;
+    validatePrompt();
+  });
 
   async function loadPrompts({ quiet = false } = {}) {
     if (promptsLoaded) return defaultPrompts;
@@ -953,7 +985,7 @@
   promptPanel.addEventListener("cancel", () => promptPanel.close());
   document.getElementById("close-prompts").addEventListener("click", () => promptPanel.close());
   promptName.addEventListener("change", showPrompt);
-  promptText.addEventListener("input", () => { promptFeedback.textContent = ""; validatePrompt(); });
+  promptText.addEventListener("input", () => { protectedPlaceholderAttempt = false; promptFeedback.textContent = ""; validatePrompt(); });
   requestPromptButton.addEventListener("click", () => {
     if (!validatePrompt()) return;
     requestPrompts[promptName.value] = promptText.value;
