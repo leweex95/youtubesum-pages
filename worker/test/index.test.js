@@ -691,7 +691,7 @@ test("caption lookup requires an owner session and only returns availability", a
   }
 });
 
-test("runner status uses Administration read and reports a missing app permission clearly", async () => {
+test("runner status probes the self-hosted workflow without requiring Repository Administration", async () => {
   const generated = await crypto.subtle.generateKey(
     { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: Uint8Array.of(1, 0, 1), hash: "SHA-256" },
     true,
@@ -701,45 +701,57 @@ test("runner status uses Administration read and reports a missing app permissio
   const privateKey = createPrivateKey({ key: pkcs8, format: "der", type: "pkcs8" }).export({ format: "pem", type: "pkcs1" }).toString();
   const env = { ...baseEnv, GITHUB_APP_PRIVATE_KEY: privateKey };
   const session = await createSessionToken("leweex95", "74991597", env);
-  const request = () => new Request("https://bridge.workers.dev/api/runner-status", {
-    headers: { Origin: env.PAGES_ORIGIN, Authorization: `Bearer ${session.token}` },
-  });
+  const headers = { Origin: env.PAGES_ORIGIN, Authorization: `Bearer ${session.token}` };
+  const startRequest = () => new Request("https://bridge.workers.dev/api/runner-status", { method:"POST", headers });
+  const readRequest = probeId => new Request(`https://bridge.workers.dev/api/runner-status?probe_id=${probeId}`, {headers});
   const originalFetch = globalThis.fetch;
   const calls = [];
+  let probeId;
+  let runnerRunState = "in_progress";
   try {
     globalThis.fetch = async (input, init = {}) => {
       const url = String(input);
       calls.push({ url, init });
       if (url.endsWith("/app/installations/67890/access_tokens")) {
-        assert.deepEqual(JSON.parse(init.body).permissions, { administration: "read" });
+        const permissions = JSON.parse(init.body).permissions;
+        assert.ok(["read", "write"].includes(permissions.actions));
+        assert.equal(permissions.administration, undefined);
         return Response.json({ token: "temporary-installation-token" }, { status: 201 });
       }
-      if (url.endsWith("/actions/runners")) return Response.json({ runners: [{ status: "online", busy: false }] });
+      if (url.endsWith("/actions/workflows/runner-status.yml/dispatches")) {
+        const dispatch = JSON.parse(init.body);
+        assert.equal(dispatch.ref, env.WORKFLOW_REF);
+        assert.match(dispatch.inputs.probe_id, /^[a-f0-9]{32}$/);
+        probeId = dispatch.inputs.probe_id;
+        return new Response(null, {status:204});
+      }
+      if (url.includes("/actions/workflows/runner-status.yml/runs?")) {
+        assert.equal(new URL(url).searchParams.get("event"), "workflow_dispatch");
+        return Response.json({ workflow_runs: [{display_title:`Runner status probe ${probeId}`, status:runnerRunState}] });
+      }
       throw new Error(`Unexpected GitHub request: ${url}`);
     };
-    let response = await handleRequest(request(), env);
+    let response = await handleRequest(startRequest(), env);
+    assert.equal(response.status, 202);
+    const started = await response.json();
+    assert.deepEqual(started, {ok:true,state:"checking",probe_id:started.probe_id});
+    assert.match(started.probe_id, /^[a-f0-9]{32}$/);
+    response = await handleRequest(readRequest(started.probe_id), env);
     assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { ok: true, online: true });
-    assert.equal(calls.filter(({ url }) => url.endsWith("/actions/runners")).length, 1);
+    assert.deepEqual(await response.json(), {ok:true,state:"online"});
 
-    globalThis.fetch = async (input, init = {}) => {
-      const url = String(input);
-      if (url.endsWith("/app/installations/67890/access_tokens")) return new Response("{}", { status: 422 });
-      throw new Error(`Unexpected GitHub request: ${url}`);
-    };
-    response = await handleRequest(request(), env);
-    assert.equal(response.status, 503);
-    assert.deepEqual(await response.json(), { ok: false, error: "runner_permission_missing" });
+    runnerRunState = "queued";
+    response = await handleRequest(readRequest(started.probe_id), env);
+    assert.deepEqual(await response.json(), {ok:true,state:"queued"});
+    assert.equal(calls.some(({url,init}) => url.endsWith("/actions/runners") || JSON.stringify(init.body || "").includes("administration")), false);
 
-    globalThis.fetch = async (input) => {
-      if (String(input).endsWith("/app/installations/67890/access_tokens")) {
-        return Response.json({ token: "temporary-installation-token" }, { status: 201 });
-      }
-      return new Response("{}", { status: 403 });
-    };
-    response = await handleRequest(request(), env);
-    assert.equal(response.status, 503);
-    assert.deepEqual(await response.json(), { ok: false, error: "runner_permission_missing" });
+    response = await handleRequest(new Request("https://bridge.workers.dev/api/runner-status", {headers}), env);
+    assert.deepEqual(await response.json(), {ok:true,state:"unavailable"});
+
+    globalThis.fetch = async () => new Response("{}", {status:422});
+    response = await handleRequest(startRequest(), env);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {ok:true,state:"unavailable"});
   } finally {
     globalThis.fetch = originalFetch;
   }

@@ -117,6 +117,7 @@ export async function handleRequest(request, env) {
   }
 
   if (url.pathname === "/api/runner-status" && request.method === "OPTIONS") return preflight(request, env);
+  if (url.pathname === "/api/runner-status" && request.method === "POST") return startRunnerProbe(request, env);
   if (url.pathname === "/api/runner-status" && request.method === "GET") return getRunnerStatus(request, env);
 
   if (url.pathname === "/api/captions") {
@@ -362,26 +363,48 @@ export function captionAvailability(html, videoId) {
   return "unknown";
 }
 
+async function startRunnerProbe(request, env) {
+  if (!isAllowedPagesOrigin(request, env) || !await hasOwnerSession(request, env)) return jsonResponse({ok:false,error:"unauthorized"},401,request,env);
+  try {
+    const token = await createInstallationToken(env, {actions:"write"});
+    const probeId = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+    const response = await fetch(`${GITHUB_API}/repos/${env.REPOSITORY_OWNER}/${env.REPOSITORY_NAME}/actions/workflows/runner-status.yml/dispatches`, {
+      method:"POST", headers:githubHeaders(token),
+      body:JSON.stringify({ref:env.WORKFLOW_REF,inputs:{probe_id:probeId}}),
+      signal:AbortSignal.timeout(8000),
+    });
+    if (!response.ok) return jsonResponse({ok:true,state:"unavailable"},200,request,env);
+    return jsonResponse({ok:true,state:"checking",probe_id:probeId},202,request,env);
+  } catch {
+    // Runner presence is an optional convenience. Fail closed as unknown without
+    // turning a successful owner sign-in into a backend error.
+    return jsonResponse({ok:true,state:"unavailable"},200,request,env);
+  }
+}
+
 async function getRunnerStatus(request, env) {
   if (!isAllowedPagesOrigin(request, env) || !await hasOwnerSession(request, env)) return jsonResponse({ok:false,error:"unauthorized"},401,request,env);
-  let token;
+  const probeId = new URL(request.url).searchParams.get("probe_id") || "";
+  // Keep the old read-only GET shape harmless during a staggered frontend deploy.
+  if (!probeId) return jsonResponse({ok:true,state:"unavailable"},200,request,env);
+  if (!/^[a-f0-9]{32}$/.test(probeId)) return jsonResponse({ok:false,error:"invalid_request"},400,request,env);
   try {
-    token = await createInstallationToken(env, {administration:"read"});
-  } catch (error) {
-    if (error.status === 403 || error.status === 422) {
-      return jsonResponse({ok:false,error:"runner_permission_missing"},503,request,env);
-    }
-    return jsonResponse({ok:false,error:"runner_status_unavailable"},502,request,env);
+    const token = await createInstallationToken(env, {actions:"read"});
+    const url = new URL(`${GITHUB_API}/repos/${env.REPOSITORY_OWNER}/${env.REPOSITORY_NAME}/actions/workflows/runner-status.yml/runs`);
+    url.searchParams.set("event", "workflow_dispatch");
+    url.searchParams.set("per_page", "50");
+    const response = await fetch(url, {headers:githubHeaders(token), signal:AbortSignal.timeout(8000)});
+    if (!response.ok) return jsonResponse({ok:true,state:"unavailable"},200,request,env);
+    const data = await response.json().catch(() => ({}));
+    const run = (Array.isArray(data.workflow_runs) ? data.workflow_runs : [])
+      .find(item => item.display_title === `Runner status probe ${probeId}`);
+    if (!run) return jsonResponse({ok:true,state:"checking"},200,request,env);
+    if (run.status === "in_progress" || run.status === "completed") return jsonResponse({ok:true,state:"online"},200,request,env);
+    if (run.status === "queued" || run.status === "requested" || run.status === "waiting") return jsonResponse({ok:true,state:"queued"},200,request,env);
+    return jsonResponse({ok:true,state:"unavailable"},200,request,env);
+  } catch {
+    return jsonResponse({ok:true,state:"unavailable"},200,request,env);
   }
-  try {
-    const response = await fetch(`${GITHUB_API}/repos/${env.REPOSITORY_OWNER}/${env.REPOSITORY_NAME}/actions/runners`, {headers:githubHeaders(token), signal:AbortSignal.timeout(8000)});
-    if (response.status === 403) return jsonResponse({ok:false,error:"runner_permission_missing"},503,request,env);
-    if (!response.ok) return jsonResponse({ok:false,error:"runner_status_unavailable"},502,request,env);
-    const data = await response.json();
-    const runners = Array.isArray(data.runners) ? data.runners : [];
-    const online = runners.some(runner => runner.status === "online" && runner.busy === false);
-    return jsonResponse({ok:true,online},200,request,env);
-  } catch { return jsonResponse({ok:false,error:"runner_status_unavailable"},502,request,env); }
 }
 
 async function checkCaptions(request, env) {

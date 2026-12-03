@@ -30,7 +30,7 @@ Create an app under the owner's GitHub account in **Settings → Developer setti
 - User authorization callback URL: `<Worker URL>/auth/callback`.
 - Enable the user-authorization flow so the Worker can verify the signed-in owner.
 - Account permissions: **Profile: Read-only**, so the Worker can verify the GitHub numeric user ID and login.
-- Repository permissions: **Actions: Read and write**, **Administration: Read-only**, **Contents: Read-only**, and **Commit statuses: Read and write**. Administration read is required to list the private repository's self-hosted runner status. Leave other permissions at their minimum/default; GitHub's required Metadata read permission is fine. Update the App installation after changing permissions.
+- Repository permissions: **Actions: Read and write**, **Contents: Read-only**, and **Commit statuses: Read and write**. Runner availability is checked by dispatching a tiny workflow to the self-hosted runner, so the App does not need Repository Administration access. Leave other permissions at their minimum/default; GitHub's required Metadata read permission is fine. Update the App installation after changing permissions.
 - Subscribe to no webhook events.
 - Install it only on the private `leweex95/youtubesum` repository.
 
