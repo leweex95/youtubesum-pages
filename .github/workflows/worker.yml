@@ -63,3 +63,9 @@ jobs:
             -H 'Access-Control-Request-Method: POST' \
             -H 'Access-Control-Request-Headers: authorization, content-type' "$WORKER_URL/api/captions")
           test "$status" = "204"
+          status=$(curl --fail --silent --show-error --retry 5 --retry-all-errors --max-time 10 \
+            -o /dev/null -w '%{http_code}' -X OPTIONS \
+            -H "Origin: $PAGES_ORIGIN" \
+            -H 'Access-Control-Request-Method: POST' \
+            -H 'Access-Control-Request-Headers: authorization, content-type' "$WORKER_URL/api/runner-status")
+          test "$status" = "204"
