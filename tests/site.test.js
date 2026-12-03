@@ -30,8 +30,9 @@ test("request bridge is configured and owner submissions are enabled after end-t
   assert.match(script, /const SUBMISSIONS_ENABLED = true/);
   assert.match(script, /\/api\/runner-status/);
   assert.match(script, /Windows runner: online/);
-  assert.match(script, /Windows runner: offline/);
-  assert.match(script, /Start the Windows PC, then open the GitHub Actions runner app/);
+  assert.match(script, /Windows runner: offline or busy/);
+  assert.match(script, /GitHub Actions queued the runner probe but no Windows runner accepted it/);
+  assert.doesNotMatch(script, /Repository Administration: Read|runner_permission_missing/);
   assert.match(script, /\/api\/cancel\//);
   assert.match(script, /cancel_token/);
 });
