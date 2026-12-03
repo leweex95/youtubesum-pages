@@ -659,13 +659,35 @@ test("caption probe distinguishes tracks, a playable video without tracks, and u
   const baseUrl = "https://youtube.com/captions";
   assert.equal(captionAvailability(page(withTracks([{ baseUrl }])), videoId), "available");
   assert.equal(captionAvailability(page(withTracks([{ baseUrl, kind: "asr" }])), videoId), "available");
-  assert.equal(captionAvailability(page(withTracks([{ kind: "asr" }])), videoId), "unknown");
+  assert.equal(captionAvailability(page(withTracks([{ kind: "asr" }])), videoId), "available");
   assert.equal(captionAvailability(page(withTracks([])), videoId), "unavailable");
   assert.equal(captionAvailability(page(player), videoId), "unavailable");
   assert.equal(captionAvailability(page({ ...player, streamingData: undefined }), videoId), "unknown");
   assert.equal(captionAvailability(page({ ...player, playabilityStatus: { status: "LOGIN_REQUIRED" } }), videoId), "unknown");
   assert.equal(captionAvailability(page(player), "dQw4w9WgXcQ"), "unknown");
   assert.equal(captionAvailability("<p>Consent required</p>", videoId), "unknown");
+});
+
+test("caption tracks are available even if a player omits their optional base URL", async () => {
+  const session = await createSessionToken("leweex95", "74991597", baseEnv);
+  const videoId = "jNQXAC9IVRw";
+  const request = new Request("https://bridge.workers.dev/api/captions", {
+    method: "POST",
+    headers: { Origin: baseEnv.PAGES_ORIGIN, Authorization: `Bearer ${session.token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ video_id: videoId }),
+  });
+  const player = {
+    videoDetails: { videoId }, playabilityStatus: { status: "OK" }, streamingData: { formats: [{}] },
+    captions: { playerCaptionsTracklistRenderer: { captionTracks: [{ languageCode: "en", kind: "asr" }] } },
+  };
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(`<script>var ytInitialPlayerResponse = ${JSON.stringify(player)};</script>`);
+  try {
+    const response = await handleRequest(request, baseEnv);
+    assert.deepEqual(await response.json(), { ok: true, availability: "available" });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test("caption lookup requires an owner session and only returns availability", async () => {
@@ -690,6 +712,8 @@ test("caption lookup requires an owner session and only returns availability", a
     assert.deepEqual(calls, [
       `https://www.youtube.com/watch?v=${videoId}&hl=en`,
       `https://www.youtube.com/embed/${videoId}?hl=en`,
+      `https://m.youtube.com/watch?v=${videoId}&hl=en`,
+      `https://www.youtube-nocookie.com/embed/${videoId}?hl=en`,
       `https://www.youtube.com/api/timedtext?type=list&v=${videoId}`,
     ]);
   } finally {
@@ -731,23 +755,30 @@ test("caption lookup uses the Innertube player API when public pages omit player
   }
 });
 
-test("caption lookup reports an explicit YouTube access block separately", async () => {
-  const session = await createSessionToken("leweex95", "74991597", baseEnv);
-  const videoId = "jNQXAC9IVRw";
-  const request = new Request("https://bridge.workers.dev/api/captions", {
-    method: "POST",
-    headers: { Origin: baseEnv.PAGES_ORIGIN, Authorization: `Bearer ${session.token}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ video_id: videoId }),
+for (const [status, reason, body] of [
+  [401, "http_401", "Authentication required"],
+  [403, "http_403", "Forbidden"],
+  [429, "http_429", "Too many requests"],
+  [200, "access_denied", "Access denied. Your request was blocked."],
+]) {
+  test(`caption lookup reports YouTube block ${reason} separately`, async () => {
+    const session = await createSessionToken("leweex95", "74991597", baseEnv);
+    const videoId = "jNQXAC9IVRw";
+    const request = new Request("https://bridge.workers.dev/api/captions", {
+      method: "POST",
+      headers: { Origin: baseEnv.PAGES_ORIGIN, Authorization: `Bearer ${session.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ video_id: videoId }),
+    });
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => new Response(body, { status });
+    try {
+      const response = await handleRequest(request, baseEnv);
+      assert.deepEqual(await response.json(), { ok: true, availability: "blocked", reason });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async () => new Response("Forbidden", { status: 403 });
-  try {
-    const response = await handleRequest(request, baseEnv);
-    assert.deepEqual(await response.json(), { ok: true, availability: "blocked", reason: "http_403" });
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
-});
+}
 
 test("caption lookup falls back to embed player metadata when the watch page is inconclusive", async () => {
   const session = await createSessionToken("leweex95", "74991597", baseEnv);
