@@ -325,8 +325,19 @@ async function finishOAuth(request, env) {
   return popupResponse({ ok: true, token: session.token, expiresAt: session.expiresAt }, env, clearStateCookie);
 }
 
-// YouTube's public watch page can omit player data when consent or sign-in is
-// required. Treat incomplete metadata as unknown and let the runner check.
+function playerCaptionAvailability(player, videoId) {
+  if (player.videoDetails?.videoId !== videoId || player.playabilityStatus?.status !== "OK") return "unknown";
+  const tracks = player.captions?.playerCaptionsTracklistRenderer?.captionTracks;
+  if (Array.isArray(tracks) && tracks.length > 0) {
+    return tracks.some((track) => typeof track?.baseUrl === "string" && track.baseUrl.trim())
+      ? "available" : "unknown";
+  }
+  if (!player.streamingData?.formats?.length && !player.streamingData?.adaptiveFormats?.length) return "unknown";
+  return player.captions && !Array.isArray(tracks) ? "unknown" : "unavailable";
+}
+
+// YouTube's public watch page can omit player data. Probe the embed and
+// Innertube player endpoints before retaining an inconclusive result.
 export function captionAvailability(html, videoId) {
   const match = /\bytInitialPlayerResponse\s*=\s*(?=\{)/.exec(html);
   if (!match) return "unknown";
@@ -347,20 +358,28 @@ export function captionAvailability(html, videoId) {
     } else if (character === "}" && --depth === 0) {
       try {
         const player = JSON.parse(html.slice(start, index + 1));
-        if (player.videoDetails?.videoId !== videoId || player.playabilityStatus?.status !== "OK") return "unknown";
-        const tracks = player.captions?.playerCaptionsTracklistRenderer?.captionTracks;
-        if (Array.isArray(tracks) && tracks.length > 0) {
-          return tracks.some((track) => typeof track?.baseUrl === "string" && track.baseUrl.trim())
-            ? "available" : "unknown";
-        }
-        if (!player.streamingData?.formats?.length && !player.streamingData?.adaptiveFormats?.length) return "unknown";
-        return player.captions && !Array.isArray(tracks) ? "unknown" : "unavailable";
+        return playerCaptionAvailability(player, videoId);
       } catch {
         return "unknown";
       }
     }
   }
   return "unknown";
+}
+
+function youtubeBlockReason(status, body = "") {
+  if (status === 403) return "http_403";
+  if (status === 429) return "http_429";
+  const text = body.toLowerCase();
+  if (/consent\.youtube\.com|consent required|before you continue to youtube/.test(text)) return "consent_required";
+  if (/unusual traffic|automated quer|captcha|not a robot|our systems have detected/.test(text)) return "bot_check";
+  return "";
+}
+
+function innertubeCredentials(html) {
+  const apiKey = /["']?INNERTUBE_API_KEY["']?\s*:\s*["']([^"']+)["']/.exec(html)?.[1];
+  const clientVersion = /["']?INNERTUBE_CLIENT_VERSION["']?\s*:\s*["']([^"']+)["']/.exec(html)?.[1];
+  return apiKey && clientVersion ? { apiKey, clientVersion } : null;
 }
 
 async function startRunnerProbe(request, env) {
@@ -416,35 +435,77 @@ async function checkCaptions(request, env) {
   if (typeof videoId !== "string" || !/^[A-Za-z0-9_-]{11}$/.test(videoId)) {
     return jsonResponse({ ok: false, error: "invalid_request" }, 400, request, env);
   }
-  let availability = "unknown";
+  let blockedReason = "";
+  const pageResponses = [];
   const checkPlayerPage = async (url) => {
     try {
       const upstream = await fetch(url, {
         redirect: "error", signal: AbortSignal.timeout(4500),
         headers: { "Accept": "text/html", "Accept-Language": "en-US,en;q=0.8" },
       });
-      return upstream.ok ? captionAvailability(await upstream.text(), videoId) : "unknown";
+      const body = await upstream.text();
+      const blocked = youtubeBlockReason(upstream.status, body);
+      if (blocked) blockedReason = blocked;
+      if (upstream.ok) pageResponses.push(body);
+      return upstream.ok ? captionAvailability(body, videoId) : "unknown";
     } catch { return "unknown"; }
   };
   const watchUrl = new URL("https://www.youtube.com/watch");
   watchUrl.searchParams.set("v", videoId);
   watchUrl.searchParams.set("hl", "en");
-  availability = await checkPlayerPage(watchUrl.href);
+  let availability = await checkPlayerPage(watchUrl.href);
   if (availability === "unknown") {
     // The embed player often returns usable player metadata when the watch page
     // is consent-gated or omits ytInitialPlayerResponse for server requests.
     availability = await checkPlayerPage(`https://www.youtube.com/embed/${videoId}?hl=en`);
   }
   if (availability === "unknown") {
+    for (const html of pageResponses) {
+      const credentials = innertubeCredentials(html);
+      if (!credentials) continue;
+      try {
+        const upstream = await fetch(`https://www.youtube.com/youtubei/v1/player?key=${encodeURIComponent(credentials.apiKey)}`, {
+          method: "POST",
+          redirect: "error",
+          signal: AbortSignal.timeout(4500),
+          headers: {
+            "Content-Type": "application/json",
+            "Origin": "https://www.youtube.com",
+            "Referer": `https://www.youtube.com/watch?v=${videoId}`,
+          },
+          body: JSON.stringify({
+            context: { client: { clientName: "WEB", clientVersion: credentials.clientVersion, hl: "en", gl: "US" } },
+            videoId,
+          }),
+        });
+        const body = await upstream.text();
+        const blocked = youtubeBlockReason(upstream.status, body);
+        if (blocked) blockedReason = blocked;
+        if (!upstream.ok) continue;
+        try {
+          const result = JSON.parse(body);
+          availability = playerCaptionAvailability(result.playerResponse || result, videoId);
+          if (availability !== "unknown") break;
+        } catch { /* Continue to the timedtext probe when the response is malformed. */ }
+      } catch { /* A transient player API failure is not proof of a YouTube block. */ }
+    }
+  }
+  if (availability === "unknown") {
     try {
       const tracks = await fetch(`https://www.youtube.com/api/timedtext?type=list&v=${videoId}`, {
         redirect: "error", signal: AbortSignal.timeout(3000),
       });
+      const body = await tracks.text();
+      const blocked = youtubeBlockReason(tracks.status, body);
+      if (blocked) blockedReason = blocked;
       // An empty response can also mean throttling, so only trust positive evidence.
-      if (tracks.ok && /<track\s[^>]*lang_code=/.test(await tracks.text())) availability = "available";
+      if (tracks.ok && /<track\s[^>]*lang_code=/.test(body)) availability = "available";
     } catch { /* Preserve unknown when YouTube blocks either lookup. */ }
   }
-  return jsonResponse({ ok: true, availability }, 200, request, env);
+  if (availability === "unknown" && blockedReason) {
+    return jsonResponse({ ok: true, availability: "blocked", reason: blockedReason }, 200, request, env);
+  }
+  return jsonResponse({ ok: true, availability, ...(availability === "unknown" ? { reason: "metadata_missing" } : {}) }, 200, request, env);
 }
 
 async function redeploySite(request, env) {
