@@ -610,7 +610,6 @@ async function dispatchWorkflow(request, env) {
   const installationToken = await createInstallationToken(env);
   const progressToken = await createProgressToken(requestId, env);
   const videoId = new URL(youtubeUrl).searchParams.get("v");
-  const archiveToken = await createArchiveWriteToken(requestId, videoId, env);
   // Keep the workflow input and TextGenHub prompt bounded while still giving
   // the agent a broad vocabulary of reusable dashboard tags.
   const existingKeywords = (await listLibraryKeywords(env)).slice(0, 250);
@@ -627,7 +626,6 @@ async function dispatchWorkflow(request, env) {
         youtube_url: youtubeUrl,
         request_id: requestId,
         status_token: progressToken,
-        archive_token: archiveToken,
         summary_mode: mode,
         output_language: language,
         ...speechEngines,
@@ -768,6 +766,13 @@ async function getLibrary(request, env) {
       !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
     return jsonResponse({ ok: false, error: "invalid_request" }, 400, request, env);
   }
+  try {
+    await importMissingLibraryArchives(request, env);
+  } catch {
+    // Never present a stale/empty D1 result as the complete archive when the
+    // private GitHub archive could not be checked.
+    return jsonResponse({ ok: false, error: "library_archive_sync_unavailable" }, 503, request, env);
+  }
   const [rows, count] = await Promise.all([
     env.SUMMARY_DB.prepare(
       "SELECT video_id, title, video_url, summarized_at, output_language, keywords_json FROM summaries ORDER BY summarized_at DESC LIMIT ? OFFSET ?",
@@ -784,6 +789,47 @@ async function getLibrary(request, env) {
   }));
   const total = Number(count?.total || 0);
   return jsonResponse({ ok: true, items, total, next_offset: offset + items.length < total ? offset + items.length : null }, 200, request, env);
+}
+
+async function importMissingLibraryArchives(request, env) {
+  const known = await env.SUMMARY_DB.prepare("SELECT video_id FROM summaries").all();
+  const knownIds = new Set((known.results || []).map((row) => row.video_id));
+  const token = await createInstallationToken(env, { contents: "read" });
+  const repo = `${env.REPOSITORY_OWNER}/${env.REPOSITORY_NAME}`;
+  const listingUrl = new URL(`${GITHUB_API}/repos/${repo}/contents/learning-bank`);
+  listingUrl.searchParams.set("ref", env.WORKFLOW_REF);
+  const listingResponse = await fetch(listingUrl, { headers: githubHeaders(token), signal: AbortSignal.timeout(12000) });
+  if (listingResponse.status === 404) return;
+  if (!listingResponse.ok) throw new Error("archive_listing_unavailable");
+  const files = await listingResponse.json().catch(() => null);
+  if (!Array.isArray(files)) throw new Error("archive_listing_invalid");
+  const missing = files
+    .filter((file) => file?.type === "file" && /^([A-Za-z0-9_-]{11})\.json\.gz$/.test(file.name || ""))
+    .filter((file) => !knownIds.has(file.name.slice(0, -8)))
+    .slice(0, 20);
+  for (const file of missing) {
+    const videoId = file.name.slice(0, -8);
+    const contentUrl = new URL(`${GITHUB_API}/repos/${repo}/contents/learning-bank/${file.name}`);
+    contentUrl.searchParams.set("ref", env.WORKFLOW_REF);
+    const response = await fetch(contentUrl, { headers: githubHeaders(token), signal: AbortSignal.timeout(12000) });
+    if (!response.ok) throw new Error("archive_content_unavailable");
+    const content = await response.json().catch(() => ({}));
+    if (content.encoding !== "base64" || typeof content.content !== "string") throw new Error("archive_content_invalid");
+    const compressed = decodeBase64(content.content.replace(/\s/g, ""));
+    if (compressed.byteLength > MAX_LIBRARY_RECORD_BYTES) throw new Error("archive_too_large");
+    const decompressed = new Response(new Blob([compressed]).stream().pipeThrough(new DecompressionStream("gzip")));
+    const record = JSON.parse(await decompressed.text());
+    if (record.video_id !== videoId) throw new Error("archive_record_mismatch");
+    const saved = await persistLibraryRecord({
+      video_id: videoId,
+      title: record.title,
+      url: `https://www.youtube.com/watch?v=${videoId}`,
+      output_language: record.output_language || "en",
+      summaries: record.summaries,
+      keywords: Array.isArray(record.keywords) ? record.keywords : [],
+    }, request, env);
+    if (!saved.ok) throw new Error("archive_record_invalid");
+  }
 }
 
 async function getLibraryKeywords(request, env) {
@@ -1206,16 +1252,6 @@ async function createRequestCancelToken(requestId, env, now = Date.now()) {
     exp: Math.floor(now / 1000) + 48 * 60 * 60,
     request_id: requestId,
     scope: "request:cancel",
-  })));
-  return `${encoded}.${encodeBase64Url(await signHmac(encoded, env.SESSION_SIGNING_SECRET))}`;
-}
-
-async function createArchiveWriteToken(requestId, videoId, env, now = Date.now()) {
-  const encoded = encodeBase64Url(encoder.encode(JSON.stringify({
-    exp: Math.floor(now / 1000) + 48 * 60 * 60,
-    request_id: requestId,
-    scope: "archive:write",
-    video_id: videoId,
   })));
   return `${encoded}.${encodeBase64Url(await signHmac(encoded, env.SESSION_SIGNING_SECRET))}`;
 }

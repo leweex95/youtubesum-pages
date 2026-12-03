@@ -836,7 +836,7 @@
     try {
       const response = await backendFetch(`${bridgeOrigin}/api/library?offset=${libraryOffset}`, {headers:{Authorization:`Bearer ${sessionToken}`},cache:"no-store"});
       const result = await response.json();
-      if (!response.ok || !result.ok) throw new Error();
+      if (!response.ok || !result.ok) throw new Error(result.error || "library_unavailable");
       for (const item of result.items) {
         const row = document.createElement("label");
         const check = document.createElement("input"); check.type = "checkbox";
@@ -847,7 +847,11 @@
       libraryOffset = result.next_offset;
       document.getElementById("library-more").hidden = libraryOffset === null;
       libraryFeedback.textContent = result.total ? `${result.total} saved videos` : "No summaries have been archived yet.";
-    } catch { libraryFeedback.textContent = "Could not load your bank. Reopen this tab to retry."; }
+    } catch (error) {
+      libraryFeedback.textContent = error.message === "library_archive_sync_unavailable"
+        ? "Could not check the saved summaries in the private repository. The bank may be incomplete; reopen this tab to retry."
+        : "Could not load your bank. Reopen this tab to retry.";
+    }
   }
   const libraryTab = document.getElementById("library-tab");
   const requestTab = document.getElementById("request-tab");
