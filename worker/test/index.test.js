@@ -679,13 +679,44 @@ test("caption lookup requires an owner session and only returns availability", a
   assert.equal((await handleRequest(request("invalid", videoId), baseEnv)).status, 401);
   assert.equal((await handleRequest(request(session.token, "http://example.test/"), baseEnv)).status, 400);
   const originalFetch = globalThis.fetch;
+  const calls = [];
   globalThis.fetch = async (url) => {
-    assert.equal(url, `https://www.youtube.com/watch?v=${videoId}&hl=en`);
+    calls.push(String(url));
     return new Response("Consent required");
   };
   try {
     const response = await handleRequest(request(session.token, videoId), baseEnv);
     assert.deepEqual(await response.json(), { ok: true, availability: "unknown" });
+    assert.deepEqual(calls, [
+      `https://www.youtube.com/watch?v=${videoId}&hl=en`,
+      `https://www.youtube.com/embed/${videoId}?hl=en`,
+      `https://www.youtube.com/api/timedtext?type=list&v=${videoId}`,
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("caption lookup falls back to embed player metadata when the watch page is inconclusive", async () => {
+  const session = await createSessionToken("leweex95", "74991597", baseEnv);
+  const videoId = "jNQXAC9IVRw";
+  const request = new Request("https://bridge.workers.dev/api/captions", {
+    method: "POST",
+    headers: { Origin: baseEnv.PAGES_ORIGIN, Authorization: `Bearer ${session.token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ video_id: videoId }),
+  });
+  const player = {
+    videoDetails: { videoId }, playabilityStatus: { status: "OK" },
+    streamingData: { formats: [{}] },
+    captions: { playerCaptionsTracklistRenderer: { captionTracks: [{ baseUrl: "https://youtube.com/captions" }] } },
+  };
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => String(url).includes("/embed/")
+    ? new Response(`<script>var ytInitialPlayerResponse = ${JSON.stringify(player)};</script>`)
+    : new Response("Consent required");
+  try {
+    const response = await handleRequest(request, baseEnv);
+    assert.deepEqual(await response.json(), { ok: true, availability: "available" });
   } finally {
     globalThis.fetch = originalFetch;
   }

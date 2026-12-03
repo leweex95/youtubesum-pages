@@ -417,17 +417,23 @@ async function checkCaptions(request, env) {
     return jsonResponse({ ok: false, error: "invalid_request" }, 400, request, env);
   }
   let availability = "unknown";
-  try {
-    const url = new URL("https://www.youtube.com/watch");
-    url.searchParams.set("v", videoId);
-    url.searchParams.set("hl", "en");
-    const upstream = await fetch(url.href, {
-      redirect: "error", signal: AbortSignal.timeout(5000),
-      headers: { "Accept": "text/html", "Accept-Language": "en-US,en;q=0.8" },
-    });
-    if (upstream.ok) availability = captionAvailability(await upstream.text(), videoId);
-  } catch {
-    // The Windows runner still checks captions before considering transcription.
+  const checkPlayerPage = async (url) => {
+    try {
+      const upstream = await fetch(url, {
+        redirect: "error", signal: AbortSignal.timeout(4500),
+        headers: { "Accept": "text/html", "Accept-Language": "en-US,en;q=0.8" },
+      });
+      return upstream.ok ? captionAvailability(await upstream.text(), videoId) : "unknown";
+    } catch { return "unknown"; }
+  };
+  const watchUrl = new URL("https://www.youtube.com/watch");
+  watchUrl.searchParams.set("v", videoId);
+  watchUrl.searchParams.set("hl", "en");
+  availability = await checkPlayerPage(watchUrl.href);
+  if (availability === "unknown") {
+    // The embed player often returns usable player metadata when the watch page
+    // is consent-gated or omits ytInitialPlayerResponse for server requests.
+    availability = await checkPlayerPage(`https://www.youtube.com/embed/${videoId}?hl=en`);
   }
   if (availability === "unknown") {
     try {
