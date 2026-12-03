@@ -28,6 +28,9 @@ const PROGRESS_STATES = Object.freeze({
   email_sending: ["pending", "Sending email"],
   email_sent: ["pending", "Email sent (SMTP accepted)"],
   email_failed: ["failure", "Email delivery failed"],
+  library_sync_pending: ["pending", "Email sent; saving this result in the Learning bank."],
+  library_archived: ["success", "Email sent and saved in the Learning bank."],
+  library_sync_failed: ["failure", "Email was delivered, but this result could not be saved in the Learning bank. Open Actions for details."],
   failed: ["failure", "Processing failed"],
   summarizer_failed: ["failure", "Summarizer produced no result report. Open this run’s Actions step for sanitized CLI diagnostics."],
   caption_download_failed: ["failure", "Caption download failed. Choose a Whisper engine under Speech to text and try again."],
@@ -168,6 +171,9 @@ export async function handleRequest(request, env) {
 
   if (url.pathname === "/api/library/record" && request.method === "POST") {
     return saveLibraryRecord(request, env);
+  }
+  if (url.pathname === "/api/library/sync" && request.method === "POST") {
+    return syncLibraryRecord(request, env);
   }
 
   if (url.pathname === "/api/status" && request.method === "GET") {
@@ -833,6 +839,113 @@ async function saveLibraryRecord(request, env) {
       !(await verifyArchiveWriteToken(bearer[1], body.request_id, body.video_id, env))) {
     return jsonResponse({ ok: false, error: "unauthorized" }, 401, request, env);
   }
+  return persistLibraryRecord(body, request, env);
+}
+
+async function syncLibraryRecord(request, env) {
+  const authorization = request.headers.get("Authorization") || "";
+  const bearer = /^Bearer ([A-Za-z0-9_.-]{20,4096})$/.exec(authorization);
+  if (request.headers.has("Origin") || !bearer) {
+    return jsonResponse({ ok: false, error: "unauthorized" }, 401, request, env);
+  }
+  const body = await readJsonLimited(request).catch(() => null);
+  if (!body || !/^\d+$/.test(String(body.run_id || "")) || !/^[a-f0-9]{32}$/.test(body.request_id || "")) {
+    return jsonResponse({ ok: false, error: "invalid_request" }, 400, request, env);
+  }
+  const repo = `${env.REPOSITORY_OWNER}/${env.REPOSITORY_NAME}`;
+  let sourceRun;
+  let appToken;
+  try {
+    // The calling workflow token is repo-scoped. The Worker App independently
+    // confirms the completed summarization run and reads its private archive.
+    const callerResponse = await fetch(`${GITHUB_API}/repos/${repo}`, {
+      headers: githubHeaders(bearer[1]), signal: AbortSignal.timeout(8000),
+    });
+    if (!callerResponse.ok) return jsonResponse({ ok: false, error: "unauthorized" }, 401, request, env);
+
+    appToken = await createInstallationToken(env, { actions: "read", contents: "read", statuses: "write" });
+    const runResponse = await fetch(`${GITHUB_API}/repos/${repo}/actions/runs/${encodeURIComponent(body.run_id)}`, {
+      headers: githubHeaders(appToken), signal: AbortSignal.timeout(8000),
+    });
+    if (!runResponse.ok) return jsonResponse({ ok: false, error: "run_not_found" }, 404, request, env);
+    const run = sourceRun = await runResponse.json().catch(() => ({}));
+    const workflowResponse = await fetch(`${GITHUB_API}/repos/${repo}/actions/workflows/${encodeURIComponent(env.WORKFLOW_FILE)}`, {
+      headers: githubHeaders(appToken), signal: AbortSignal.timeout(8000),
+    });
+    if (!workflowResponse.ok) throw new Error("workflow_lookup_failed");
+    const workflow = await workflowResponse.json().catch(() => ({}));
+    if (run.workflow_id !== workflow.id || run.event !== "workflow_dispatch" ||
+        run.status !== "completed" || run.conclusion !== "success" || run.head_branch !== env.WORKFLOW_REF ||
+        run.display_title !== `YouTube summary request ${body.request_id}`) {
+      return jsonResponse({ ok: false, error: "run_not_allowed" }, 403, request, env);
+    }
+
+    const videoId = await findRunArchive(repo, run, body.request_id, appToken);
+    const archivePath = `learning-bank/${videoId.videoId}.json.gz`;
+    const commitResponse = await fetch(`${GITHUB_API}/repos/${repo}/commits/${videoId.commitSha}`, {
+      headers: githubHeaders(appToken), signal: AbortSignal.timeout(8000),
+    });
+    if (!commitResponse.ok) throw new Error("archive_commit_unavailable");
+    const commit = await commitResponse.json().catch(() => ({}));
+    const changedFiles = Array.isArray(commit.files) ? commit.files.map((file) => file.filename) : [];
+    if (!changedFiles.includes(archivePath)) throw new Error("archive_commit_mismatch");
+
+    const contentUrl = new URL(`${GITHUB_API}/repos/${repo}/contents/${archivePath}`);
+    contentUrl.searchParams.set("ref", videoId.commitSha);
+    const contentResponse = await fetch(contentUrl, { headers: githubHeaders(appToken), signal: AbortSignal.timeout(10000) });
+    if (!contentResponse.ok) throw new Error("archive_content_unavailable");
+    const content = await contentResponse.json().catch(() => ({}));
+    if (content.encoding !== "base64" || typeof content.content !== "string") throw new Error("archive_content_invalid");
+    const compressed = decodeBase64(content.content.replace(/\s/g, ""));
+    const decompressed = new Response(new Blob([compressed]).stream().pipeThrough(new DecompressionStream("gzip")));
+    const record = JSON.parse(await decompressed.text());
+    if (record.video_id !== videoId.videoId ||
+        (record.request_id && record.request_id !== body.request_id)) throw new Error("archive_record_mismatch");
+    const saved = await persistLibraryRecord({
+      video_id: record.video_id,
+      title: record.title,
+      url: `https://www.youtube.com/watch?v=${record.video_id}`,
+      output_language: record.output_language || body.output_language || "en",
+      summaries: record.summaries,
+      keywords: Array.isArray(record.keywords) ? record.keywords : [],
+    }, request, env);
+    if (!saved.ok) {
+      await writeLibrarySyncStatus(run, body.request_id, "library_sync_failed", appToken, env).catch(() => {});
+      return saved;
+    }
+    await writeLibrarySyncStatus(run, body.request_id, "library_archived", appToken, env).catch(() => {});
+    return jsonResponse({ ok: true, video_id: record.video_id, archived: true }, 200, request, env);
+  } catch {
+    if (sourceRun?.head_sha && appToken) {
+      await writeLibrarySyncStatus(sourceRun, body.request_id, "library_sync_failed", appToken, env).catch(() => {});
+    }
+    return jsonResponse({ ok: false, error: "library_sync_failed" }, 502, request, env);
+  }
+}
+
+async function findRunArchive(repo, run, requestId, token) {
+  const url = new URL(`${GITHUB_API}/repos/${repo}/commits`);
+  url.searchParams.set("path", "learning-bank");
+  url.searchParams.set("per_page", "100");
+  const response = await fetch(url, { headers: githubHeaders(token), signal: AbortSignal.timeout(10000) });
+  if (!response.ok) throw new Error("archive_history_unavailable");
+  const commits = await response.json().catch(() => []);
+  const start = Date.parse(run.run_started_at || run.created_at) - 5 * 60 * 1000;
+  const end = Date.parse(run.updated_at) + 5 * 60 * 1000;
+  const candidates = (Array.isArray(commits) ? commits : []).flatMap((item) => {
+    const match = /^Archive summary ([A-Za-z0-9_-]{11})(?: request ([a-f0-9]{32}))?$/.exec(item.commit?.message || "");
+    const created = Date.parse(item.commit?.author?.date || "");
+    if (!match || !Number.isFinite(created) || created < start || created > end) return [];
+    return [{ videoId: match[1], requestId: match[2] || "", commitSha: item.sha, created }];
+  });
+  const exact = candidates.filter((item) => item.requestId === requestId);
+  const legacy = candidates.filter((item) => !item.requestId);
+  const matches = exact.length ? exact : legacy;
+  if (matches.length !== 1) throw new Error(matches.length ? "archive_commit_ambiguous" : "archive_commit_not_found");
+  return matches[0];
+}
+
+async function persistLibraryRecord(body, request, env) {
   if (!env.SUMMARY_DB) return jsonResponse({ ok: false, error: "library_unavailable" }, 503, request, env);
 
   let canonicalUrl;
@@ -864,6 +977,21 @@ async function saveLibraryRecord(request, env) {
   ];
   await env.SUMMARY_DB.batch(statements);
   return jsonResponse({ ok: true, video_id: videoId, keywords }, 201, request, env);
+}
+
+async function writeLibrarySyncStatus(run, requestId, stateName, token, env) {
+  const [state, description] = PROGRESS_STATES[stateName];
+  const response = await fetch(`${GITHUB_API}/repos/${env.REPOSITORY_OWNER}/${env.REPOSITORY_NAME}/statuses/${encodeURIComponent(run.head_sha)}`, {
+    method: "POST",
+    headers: githubHeaders(token),
+    body: JSON.stringify({
+      state,
+      context: `youtubesum/request/${requestId}`,
+      description,
+      target_url: run.html_url || OWNER_ACTIONS_URL,
+    }),
+  });
+  if (!response.ok) throw new Error("library_status_write_failed");
 }
 
 async function listLibraryKeywords(env) {
@@ -971,7 +1099,8 @@ async function getStatus(request, env, requestId = "") {
       }
       state = "failed";
     }
-  } else if (run.status === "completed" && run.conclusion === "success" && state !== "complete") {
+  } else if (run.status === "completed" && run.conclusion === "success" && state !== "complete" &&
+      ![PROGRESS_STATES.library_sync_pending[1], PROGRESS_STATES.library_sync_failed[1]].includes(latest?.description)) {
     state = "complete";
     message = "Processing completed successfully.";
   }
