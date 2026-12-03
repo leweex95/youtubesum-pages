@@ -332,10 +332,9 @@ footer a { font-size: 12px; }
 #prompt-panel textarea { min-height: 45vh; }
 
 #library-items label { display: block; padding: 10px; border-bottom: 1px solid var(--line); }
-.dashboard-intro { position: relative; margin: 0 calc((100% - 100vw) / 2) 6px; padding: 10px max(24px, calc((100vw - 1040px) / 2)) 8px; border-bottom: 1px solid rgba(255,255,255,.09); text-align: left; }
+.dashboard-intro { position: relative; margin: 0 0 6px; padding: 10px 0 8px; border-bottom: 1px solid rgba(255,255,255,.09); text-align: left; }
 .dashboard-intro .hero-copy { max-width: 1000px; }
 .dashboard-intro h1 { margin: 6px 0; font-size: clamp(36px, 3.2vw, 42px); }
-.dashboard-intro h1 br { display: none; }
 .dashboard-intro .intro { max-width: 1000px; margin: 0; font-size: 12px; line-height: 1.4; }
 .dashboard-tabs { display: flex; flex-wrap: wrap; gap: .4rem; margin: 0 0 .65rem; padding: .25rem; border: 1px solid var(--line); border-radius: .72rem; background: var(--panel); }
 .tab-button { display: inline-flex; min-height: 2.2rem; align-items: center; gap: .5rem; padding: .35rem .75rem; border: 1px solid transparent; border-radius: .48rem; background: transparent; color: var(--muted); cursor: pointer; font-size: .82rem; font-weight: 750; }
@@ -368,13 +367,12 @@ dialog pre { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 80vw; }
 #open-prompts:hover, #open-prompts:focus-visible { color: var(--green); border-color: var(--green); background: var(--panel-soft); }
 #open-prompts svg { display: block; width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 @media (max-width: 760px) {
-  .dashboard-intro { margin-bottom: 8px; padding: 10px max(18px, calc((100vw - 600px) / 2)) 8px; }
+  .dashboard-intro { margin-bottom: 8px; padding: 10px 0 8px; }
   .dashboard-intro h1 { font-size: clamp(32px, 8vw, 42px); }
   .dashboard-intro .intro { max-width: 580px; font-size: 12px; }
   .request-panel .request-card { max-width: 620px; }
 }
 @media (max-width: 520px) {
-  .dashboard-intro { padding-inline: max(15px, calc((100vw - 480px) / 2)); }
   .request-panel .trust-row { width: 100%; }
 }
 #prompt-panel .dialog-close, dialog .dialog-close { position: absolute; top: 14px; right: 14px; width: 36px; height: 36px; border: 0; border-radius: 50%; color: var(--muted); background: var(--panel-soft); font-size: 24px; cursor: pointer; }
