@@ -201,7 +201,8 @@
     captionRequest = controller;
     captionTimer = window.setTimeout(async () => {
       captionTimer = null;
-      let state = "unknown";
+      let state = "lookup_failed";
+      let reason = "";
       try {
         const response = await backendFetch(`${bridgeOrigin}/api/captions`, {
           method: "POST",
@@ -213,21 +214,34 @@
         });
         if (response.ok) {
           const result = await response.json();
-          if (result.ok && ["available", "unavailable"].includes(result.availability)) state = result.availability;
+          if (result.ok && ["available", "unavailable", "blocked", "unknown"].includes(result.availability)) {
+            state = result.availability;
+            reason = typeof result.reason === "string" ? result.reason : "";
+          }
         }
       } catch {
-        // The runner still checks captions if the quick check is inconclusive.
+        // A bridge/network failure is distinct from YouTube blocking its lookup.
       }
       if (captionRequest !== controller || sessionToken !== token) return;
       captionRequest = null;
       captionChecking = false;
       captionAvailability = state;
-      captionStatus.dataset.state = state === "unknown" ? "error" : "";
-      if (state === "unknown") showBackendError("Caption check inconclusive: YouTube responded, but the response contained no usable caption-track metadata. This is different from a failed request. The runner will check again before transcribing.");
+      captionStatus.dataset.state = ["unknown", "blocked", "lookup_failed"].includes(state) ? "error" : "";
+      const blockReasons = {
+        http_403: "HTTP 403 access denied",
+        http_429: "HTTP 429 rate limited",
+        consent_required: "YouTube consent page",
+        bot_check: "YouTube automated-traffic check",
+      };
+      if (state === "blocked") showBackendError(`YouTube blocked the caption lookup (${blockReasons[reason] || "access was denied"}). The runner will check captions again before transcribing.`);
+      if (state === "unknown") showBackendError("YouTube returned no usable caption-track metadata after watch-page, embed-player, and player API checks. No explicit block was detected; the runner will check captions again before transcribing.");
+      if (state === "lookup_failed") showBackendError("The caption lookup request failed before it could confirm a result. This does not indicate that YouTube blocked the check. The runner will check captions before transcribing.");
       captionStatus.textContent = {
         available: "YouTube captions found. Speech recognition is disabled for this video.",
         unavailable: "No captions found in the quick check. The runner will check again before transcribing.",
-        unknown: "YouTube did not provide enough caption metadata to confirm availability. The runner will check again before transcribing.",
+        blocked: `YouTube blocked the caption check (${blockReasons[reason] || "access denied"}). The runner will check again before transcribing.`,
+        unknown: "Caption lookup returned no usable track metadata after fallback checks. No explicit block was detected; the runner will verify before transcribing.",
+        lookup_failed: "Caption lookup could not reach a result. This is not a confirmed YouTube block; the runner will verify before transcribing.",
       }[state];
       updateSpeechControls();
       updateSubmitControl();

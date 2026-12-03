@@ -398,8 +398,8 @@ footer a:hover { color: var(--green); }
 .dashboard .request-options fieldset { gap: 6px 12px; padding: 8px 12px; }
 .dashboard .request-panel .request-card { width: 100%; }
 .dashboard .request-options #summary-formats { position: relative; display: block; min-width: 0; padding: 8px 12px 10px; }
-.dashboard #summary-formats .format-legend { display: block; width: auto; padding: 0 4px; font-size: 12px; }
-.dashboard #summary-formats #open-prompts { position: absolute; top: 8px; right: 10px; z-index: 1; }
+.dashboard #summary-formats .format-legend { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 12px; padding: 0 4px; font-size: 12px; }
+.dashboard #summary-formats #open-prompts { position: static; flex: 0 0 auto; margin: 0; }
 .dashboard #summary-formats .format-audio-note { margin: 0 0 8px; line-height: 1.35; }
 .dashboard #summary-formats .format-choices { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 20px; }
 .dashboard #summary-formats .format-choices label { display: inline-flex; align-items: center; gap: 7px; margin: 0; font-size: 12px; white-space: nowrap; }
