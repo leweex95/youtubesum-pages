@@ -29,6 +29,9 @@ function memoryLibraryDb() {
         sql,
         bind(...bound) { values = bound; this.values = values; return this; },
         async all() {
+          if (sql === "SELECT video_id FROM summaries") {
+            return { results: [...videos.keys()].map((video_id) => ({ video_id })) };
+          }
           if (sql.includes("FROM library_keywords")) {
             return { results: [...keywords.values()].sort((a, b) => a.normalized.localeCompare(b.normalized)) };
           }
@@ -404,6 +407,7 @@ async function verifyDispatch(dispatchStatus) {
         content: Buffer.from("Template {transcript} {output_language}").toString("base64"),
       });
     }
+    if (url.includes("/contents/learning-bank?ref=main")) return Response.json([]);
     if (url.endsWith("/actions/runs/123")) return Response.json(runRecord);
     if (url.includes("/actions/workflows/summarize.yml/runs?")) return Response.json({ workflow_runs: [runRecord] });
     if (url.endsWith(`/statuses/${sha}`) || url.includes(`/commits/${sha}/statuses`)) {
@@ -475,49 +479,29 @@ async function verifyDispatch(dispatchStatus) {
     assert.equal(dispatch.inputs.output_language, "es");
     assert.equal(dispatch.inputs.speech_engines, "edge:kaggle-large-v3-turbo");
     assert.deepEqual(JSON.parse(dispatch.inputs.existing_keywords), []);
-    assert.match(dispatch.inputs.archive_token, /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
     assert.equal(Object.hasOwn(result, "archive_token"), false);
+    assert.equal(Object.hasOwn(dispatch.inputs, "archive_token"), false);
     assert.equal(dispatch.inputs.summary_formats, "concise");
     assert.deepEqual(JSON.parse(dispatch.inputs.prompt_overrides), {
       concise: "Summary in {output_language}: {transcript}",
     });
 
-    const archiveResponse = await handleRequest(new Request("https://bridge.workers.dev/api/library/record", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${dispatch.inputs.archive_token}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        request_id: "0123456789abcdef0123456789abcdef",
-        video_id: "jNQXAC9IVRw",
-        title: "First video",
-        url: "https://www.youtube.com/watch?v=jNQXAC9IVRw",
-        output_language: "en-US",
-        summaries: { concise: "A private summary." },
-        keywords: ["History", " history ", "Ancient history"],
-      }),
-    }), env);
-    assert.equal(archiveResponse.status, 201);
-    assert.deepEqual((await archiveResponse.json()).keywords, ["History", "Ancient history"]);
-
     const privateList = await handleRequest(new Request("https://bridge.workers.dev/api/library", {
       headers: { Origin: env.PAGES_ORIGIN, Authorization: `Bearer ${session.token}` },
     }), env);
     assert.equal(privateList.status, 200);
-    assert.equal((await privateList.json()).items[0].title, "First video");
+    assert.equal((await privateList.json()).total, 0);
 
     const privateVideo = await handleRequest(new Request("https://bridge.workers.dev/api/library/video/jNQXAC9IVRw", {
       headers: { Origin: env.PAGES_ORIGIN, Authorization: `Bearer ${session.token}` },
     }), env);
-    assert.equal(privateVideo.status, 200);
-    assert.deepEqual((await privateVideo.json()).item.summaries, { concise: "A private summary." });
+    assert.equal(privateVideo.status, 404);
 
     const privateKeywords = await handleRequest(new Request("https://bridge.workers.dev/api/library/keywords", {
       headers: { Origin: env.PAGES_ORIGIN, Authorization: `Bearer ${session.token}` },
     }), env);
     assert.equal(privateKeywords.status, 200);
-    assert.deepEqual((await privateKeywords.json()).keywords, ["Ancient history", "History"]);
+    assert.deepEqual((await privateKeywords.json()).keywords, []);
 
     const cancelResponse = await handleRequest(new Request(
       "https://bridge.workers.dev/api/cancel/0123456789abcdef0123456789abcdef",
@@ -533,8 +517,7 @@ async function verifyDispatch(dispatchStatus) {
     ), env);
     assert.equal(cancelResponse.status, 202);
     assert.deepEqual(await cancelResponse.json(), { ok: true, state: "cancelling" });
-    assert.match(calls[4].url, /\/actions\/runs\/123\/cancel$/);
-    assert.equal(calls[4].init.method, "POST");
+    assert.ok(calls.some(({ url, init }) => url.endsWith("/actions/runs/123/cancel") && init.method === "POST"));
 
     const wrongRequestCancel = await handleRequest(new Request(
       "https://bridge.workers.dev/api/cancel/ffffffffffffffffffffffffffffffff",
@@ -630,6 +613,7 @@ async function verifyDispatch(dispatchStatus) {
       .map((call) => JSON.parse(call.init.body).permissions);
     assert.deepEqual(tokenPermissions, [
       { actions: "write" },
+      { contents: "read" },
       { actions: "write" },
       { actions: "read", statuses: "write" },
       { actions: "read", statuses: "read" },
@@ -886,7 +870,7 @@ test("prompt persistence and resend require the owner and reject malformed chang
   }
 });
 
-test("completed summary workflow archives its private GitHub record into D1", async () => {
+test("Learning bank imports legacy private GitHub archives before listing D1", async () => {
   const generated = await crypto.subtle.generateKey(
     { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: Uint8Array.of(1, 0, 1), hash: "SHA-256" },
     true,
@@ -895,12 +879,9 @@ test("completed summary workflow archives its private GitHub record into D1", as
   const pkcs8 = Buffer.from(await crypto.subtle.exportKey("pkcs8", generated.privateKey));
   const privateKey = createPrivateKey({ key: pkcs8, format: "der", type: "pkcs8" }).export({ format: "pem", type: "pkcs1" }).toString();
   const env = { ...baseEnv, GITHUB_APP_PRIVATE_KEY: privateKey, SUMMARY_DB: memoryLibraryDb() };
-  const requestId = "0123456789abcdef0123456789abcdef";
-  const headSha = "a".repeat(40);
-  const archiveSha = "b".repeat(40);
   const archive = {
     title: "Archived video",
-    video_id: "jNQXAC9IVRw",
+    video_id: "H-XChPzuhX4",
     output_language: "hu",
     keywords: ["history"],
     summaries: { concise: "Archived summary." },
@@ -912,54 +893,40 @@ test("completed summary workflow archives its private GitHub record into D1", as
   globalThis.fetch = async (input, init = {}) => {
     const url = String(input);
     calls.push({ url, init });
-    if (url.endsWith("/repos/leweex95/youtubesum")) return Response.json({ full_name: "leweex95/youtubesum" });
     if (url.endsWith("/app/installations/67890/access_tokens")) {
-      assert.deepEqual(JSON.parse(init.body).permissions, { actions: "read", contents: "read", statuses: "write" });
+      assert.deepEqual(JSON.parse(init.body).permissions, { contents: "read" });
       return Response.json({ token: "temporary-installation-token" }, { status: 201 });
     }
-    if (url.endsWith("/actions/runs/123")) return Response.json({
-      id: 123,
-      workflow_id: 456,
-      event: "workflow_dispatch",
-      status: "completed",
-      conclusion: "success",
-      head_branch: "main",
-      head_sha: headSha,
-      created_at: "2026-12-03T20:49:00Z",
-      run_started_at: "2026-12-03T20:49:00Z",
-      updated_at: "2026-12-03T21:38:00Z",
-      display_title: `YouTube summary request ${requestId}`,
-      html_url: "https://github.com/leweex95/youtubesum/actions/runs/123",
-    });
-    if (url.endsWith("/actions/workflows/summarize.yml")) return Response.json({ id: 456 });
-    if (url.includes("/commits?path=learning-bank")) return Response.json([{
-      sha: archiveSha,
-      commit: {
-        message: "Archive summary jNQXAC9IVRw",
-        author: { date: "2026-12-03T21:22:00Z" },
-      },
-    }]);
-    if (url.endsWith(`/commits/${archiveSha}`)) return Response.json({ files: [{ filename: "learning-bank/jNQXAC9IVRw.json.gz" }] });
-    if (url.includes(`/contents/learning-bank/jNQXAC9IVRw.json.gz?ref=${archiveSha}`)) {
+    if (url.includes("/contents/learning-bank?ref=main")) return Response.json([
+      { type: "file", name: "H-XChPzuhX4.json.gz" },
+      { type: "file", name: "README.md" },
+      { type: "dir", name: "nested.json.gz" },
+    ]);
+    if (url.includes("/contents/learning-bank/H-XChPzuhX4.json.gz?ref=main")) {
       return Response.json({ encoding: "base64", content: compressed });
     }
-    if (url.endsWith(`/statuses/${headSha}`)) return Response.json({ state: "success" }, { status: 201 });
     throw new Error(`Unexpected GitHub request: ${url}`);
   };
   try {
-    const response = await handleRequest(new Request("https://bridge.workers.dev/api/library/sync", {
-      method: "POST",
-      headers: { Authorization: "Bearer github-actions-token", "Content-Type": "application/json" },
-      body: JSON.stringify({ run_id: "123", request_id: requestId }),
-    }), env);
-    assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { ok: true, video_id: "jNQXAC9IVRw", archived: true });
     const session = await createSessionToken("leweex95", "74991597", env);
     const libraryResponse = await handleRequest(new Request("https://bridge.workers.dev/api/library", {
       headers: { Origin: env.PAGES_ORIGIN, Authorization: `Bearer ${session.token}` },
     }), env);
-    assert.equal((await libraryResponse.json()).total, 1);
-    assert.ok(calls.some(({ url }) => url.endsWith(`/statuses/${headSha}`)));
+    assert.equal(libraryResponse.status, 200);
+    const result = await libraryResponse.json();
+    assert.equal(result.total, 1);
+    assert.equal(result.items[0].video_id, "H-XChPzuhX4");
+    assert.equal(result.items[0].title, "Archived video");
+    assert.ok(calls.some(({ url }) => url.includes("/contents/learning-bank/H-XChPzuhX4.json.gz?ref=main")));
+
+    globalThis.fetch = async (input) => String(input).endsWith("/app/installations/67890/access_tokens")
+      ? Response.json({ token: "temporary-installation-token" }, { status: 201 })
+      : new Response("forbidden", { status: 403 });
+    const unavailable = await handleRequest(new Request("https://bridge.workers.dev/api/library", {
+      headers: { Origin: env.PAGES_ORIGIN, Authorization: `Bearer ${session.token}` },
+    }), env);
+    assert.equal(unavailable.status, 503);
+    assert.deepEqual(await unavailable.json(), { ok: false, error: "library_archive_sync_unavailable" });
   } finally {
     globalThis.fetch = originalFetch;
   }
