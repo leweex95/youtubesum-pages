@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createPrivateKey, webcrypto } from "node:crypto";
+import { gzipSync } from "node:zlib";
 import { canonicalizeYouTubeUrl, captionAvailability, createSessionToken, handleRequest, RequestDispatch } from "../src/index.js";
 
 if (!globalThis.crypto) globalThis.crypto = webcrypto;
@@ -882,5 +883,84 @@ test("prompt persistence and resend require the owner and reject malformed chang
     const request = token => new Request(`https://bridge.workers.dev${path}`, {method:"POST",headers:{Origin:baseEnv.PAGES_ORIGIN,"Content-Type":"application/json",...(token ? {Authorization:`Bearer ${token}`} : {})},body:JSON.stringify(body)});
     assert.equal((await handleRequest(request(),baseEnv)).status,401);
     assert.equal((await handleRequest(request(session.token),baseEnv)).status,400);
+  }
+});
+
+test("completed summary workflow archives its private GitHub record into D1", async () => {
+  const generated = await crypto.subtle.generateKey(
+    { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: Uint8Array.of(1, 0, 1), hash: "SHA-256" },
+    true,
+    ["sign", "verify"],
+  );
+  const pkcs8 = Buffer.from(await crypto.subtle.exportKey("pkcs8", generated.privateKey));
+  const privateKey = createPrivateKey({ key: pkcs8, format: "der", type: "pkcs8" }).export({ format: "pem", type: "pkcs1" }).toString();
+  const env = { ...baseEnv, GITHUB_APP_PRIVATE_KEY: privateKey, SUMMARY_DB: memoryLibraryDb() };
+  const requestId = "0123456789abcdef0123456789abcdef";
+  const headSha = "a".repeat(40);
+  const archiveSha = "b".repeat(40);
+  const archive = {
+    title: "Archived video",
+    video_id: "jNQXAC9IVRw",
+    output_language: "hu",
+    keywords: ["history"],
+    summaries: { concise: "Archived summary." },
+    audio_opus: { concise: "YXVkaW8=" },
+  };
+  const compressed = gzipSync(JSON.stringify(archive)).toString("base64");
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (input, init = {}) => {
+    const url = String(input);
+    calls.push({ url, init });
+    if (url.endsWith("/repos/leweex95/youtubesum")) return Response.json({ full_name: "leweex95/youtubesum" });
+    if (url.endsWith("/app/installations/67890/access_tokens")) {
+      assert.deepEqual(JSON.parse(init.body).permissions, { actions: "read", contents: "read", statuses: "write" });
+      return Response.json({ token: "temporary-installation-token" }, { status: 201 });
+    }
+    if (url.endsWith("/actions/runs/123")) return Response.json({
+      id: 123,
+      workflow_id: 456,
+      event: "workflow_dispatch",
+      status: "completed",
+      conclusion: "success",
+      head_branch: "main",
+      head_sha: headSha,
+      created_at: "2026-12-03T20:49:00Z",
+      run_started_at: "2026-12-03T20:49:00Z",
+      updated_at: "2026-12-03T21:38:00Z",
+      display_title: `YouTube summary request ${requestId}`,
+      html_url: "https://github.com/leweex95/youtubesum/actions/runs/123",
+    });
+    if (url.endsWith("/actions/workflows/summarize.yml")) return Response.json({ id: 456 });
+    if (url.includes("/commits?path=learning-bank")) return Response.json([{
+      sha: archiveSha,
+      commit: {
+        message: "Archive summary jNQXAC9IVRw",
+        author: { date: "2026-12-03T21:22:00Z" },
+      },
+    }]);
+    if (url.endsWith(`/commits/${archiveSha}`)) return Response.json({ files: [{ filename: "learning-bank/jNQXAC9IVRw.json.gz" }] });
+    if (url.includes(`/contents/learning-bank/jNQXAC9IVRw.json.gz?ref=${archiveSha}`)) {
+      return Response.json({ encoding: "base64", content: compressed });
+    }
+    if (url.endsWith(`/statuses/${headSha}`)) return Response.json({ state: "success" }, { status: 201 });
+    throw new Error(`Unexpected GitHub request: ${url}`);
+  };
+  try {
+    const response = await handleRequest(new Request("https://bridge.workers.dev/api/library/sync", {
+      method: "POST",
+      headers: { Authorization: "Bearer github-actions-token", "Content-Type": "application/json" },
+      body: JSON.stringify({ run_id: "123", request_id: requestId }),
+    }), env);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { ok: true, video_id: "jNQXAC9IVRw", archived: true });
+    const session = await createSessionToken("leweex95", "74991597", env);
+    const libraryResponse = await handleRequest(new Request("https://bridge.workers.dev/api/library", {
+      headers: { Origin: env.PAGES_ORIGIN, Authorization: `Bearer ${session.token}` },
+    }), env);
+    assert.equal((await libraryResponse.json()).total, 1);
+    assert.ok(calls.some(({ url }) => url.endsWith(`/statuses/${headSha}`)));
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });
