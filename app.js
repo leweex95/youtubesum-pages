@@ -248,7 +248,7 @@
     formats.disabled = !SUBMISSIONS_ENABLED;
     updateSubmitControl();
     setBadge("OWNER SIGNED IN", "ready");
-    setMessage(SUBMISSIONS_ENABLED ? "Signed in." : "GitHub sign-in verified. Submissions remain paused until private processing and MP3 email delivery pass an end-to-end check.", "success");
+    setMessage(SUBMISSIONS_ENABLED ? "" : "GitHub sign-in verified. Submissions remain paused until private processing and MP3 email delivery pass an end-to-end check.", SUBMISSIONS_ENABLED ? "" : "success");
     if (SUBMISSIONS_ENABLED) void checkRunnerStatus(token);
     speechControlsLocked = !SUBMISSIONS_ENABLED || busy || trackingJob;
     scheduleCaptionCheck();
@@ -258,11 +258,15 @@
 
   async function checkRunnerStatus(token) {
     const status = document.getElementById("runner-status");
+    const runnerInfoLink = document.getElementById("runner-info-link");
     status.hidden = false; status.textContent = "Windows runner: checking…";
+    status.dataset.state = "checking";
+    status.title = "Checking whether the Windows runner accepts GitHub Actions jobs.";
+    runnerInfoLink.hidden = true;
     try {
       const headers = {Authorization:`Bearer ${token}`};
       const started = await nativeFetch(`${bridgeOrigin}/api/runner-status`, {method:"POST",headers,cache:"no-store"});
-      if (!started.ok) throw new Error("probe start failed");
+      if (!started.ok) throw new Error(`HTTP ${started.status} ${started.statusText}`);
       const probe = await started.json();
       if (!probe.ok || probe.state === "unavailable" || !/^[a-f0-9]{32}$/.test(probe.probe_id || "")) throw new Error("probe unavailable");
       const deadline = Date.now() + 10000;
@@ -271,7 +275,7 @@
         const url = new URL(`${bridgeOrigin}/api/runner-status`);
         url.searchParams.set("probe_id", probe.probe_id);
         const response = await nativeFetch(url, {headers,cache:"no-store"});
-        if (!response.ok) throw new Error("probe status unavailable");
+        if (!response.ok) throw new Error(`HTTP ${response.status} ${response.statusText}`);
         const result = await response.json();
         if (!result.ok || result.state === "unavailable") throw new Error("probe status unavailable");
         if (result.state === "online") {
@@ -280,14 +284,18 @@
           status.title = "The Windows runner accepted its status probe and is ready to process requests.";
           return;
         }
+        if (!["checking", "queued"].includes(result.state)) throw new Error("Invalid runner status response.");
       }
       status.textContent = "Windows runner: offline or busy";
       status.dataset.state = "error";
       status.title = "GitHub Actions queued the runner probe but no Windows runner accepted it. Start the PC and its GitHub Actions runner app, or wait for a current job to finish.";
-    } catch {
-      status.textContent = "Windows runner: status unavailable";
-      status.dataset.state = "";
-      status.title = "GitHub Actions could not confirm runner availability. Sign-in and video submission remain available.";
+      runnerInfoLink.hidden = false;
+    } catch (error) {
+      const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+      status.textContent = "Windows runner: status check failed";
+      status.dataset.state = "error";
+      status.title = "Runner availability could not be fetched. See the error details.";
+      showBackendError(`Windows runner status could not be fetched. Your owner sign-in remains active.\nBackend request: /api/runner-status\n${detail}`);
     }
   }
 
@@ -302,6 +310,8 @@
     signInButton.hidden = false;
     document.getElementById("sign-in-note").hidden = false;
     signOutButton.hidden = true;
+    document.getElementById("runner-status").hidden = true;
+    document.getElementById("runner-info-link").hidden = true;
     input.disabled = true;
     redeployButton.disabled = true;
     redeployButton.title = "Sign in to redeploy the site";

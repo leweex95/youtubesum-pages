@@ -361,6 +361,17 @@ footer a:hover { color: var(--green); }
 .card-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 7px; margin-left: auto; }
 .card-actions button { min-height: 34px; }
 .card-actions .setup-badge { margin: 0; }
+.runner-status { display: inline-flex; align-items: center; gap: 7px; padding: 7px 9px; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--panel-raised); color: var(--text); font-size: 11px; font-weight: 680; line-height: 1.2; white-space: nowrap; }
+.runner-status::before { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); content: ""; }
+.runner-status[data-state="checking"] { color: var(--muted); }
+.runner-status[data-state="ready"] { border-color: var(--green-line); background: var(--green-soft); color: var(--green); }
+.runner-status[data-state="ready"]::before { background: var(--green); }
+.runner-status[data-state="error"] { border-color: color-mix(in srgb, var(--danger) 35%, var(--line)); background: color-mix(in srgb, var(--danger) 8%, var(--panel)); color: var(--danger); }
+.runner-status[data-state="error"]::before { background: var(--danger); }
+.runner-info-link { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 32px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--panel-raised); color: var(--text); font-size: 10px; font-weight: 700; text-decoration: none; white-space: nowrap; }
+.runner-info-link:hover { border-color: var(--green); background: var(--green-soft); }
+.runner-info-link span { padding: 0; }
+.runner-info-link[hidden] { display: none; }
 .sign-in-button { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .sign-in-button:not(:disabled) {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent), 0 0 18px color-mix(in srgb, var(--accent) 32%, transparent);
