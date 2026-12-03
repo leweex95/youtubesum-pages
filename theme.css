@@ -346,7 +346,7 @@ footer a:hover { color: var(--green); }
 .redeploy-button svg, .github-link svg { display: block; flex-shrink: 0; }
 .redeploy-button { border-radius: 9px; }
 
-.dashboard .topbar { min-height: 56px; height: auto; padding-block: 8px; }
+.dashboard .topbar { min-height: 56px; height: auto; padding-block: 4px; }
 .dashboard .hero { padding: clamp(14px, 1.7vw, 20px) 0 10px; }
 .dashboard .hero-grid { gap: clamp(14px, 4vw, 44px); }
 .dashboard .hero-copy h1 { margin-block: 12px; }

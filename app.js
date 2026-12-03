@@ -119,7 +119,9 @@
       if (!response.ok) {
         const body = await response.clone().json().catch(() => ({}));
         const code = typeof body.error === "string" && /^[A-Za-z0-9_]{1,100}$/.test(body.error) ? body.error : "unspecified_backend_error";
-        showBackendError(`Error code: ${code}\nBackend request failed: ${new URL(String(args[0])).pathname}\nHTTP ${response.status} ${response.statusText}\nCheck the corresponding private Actions run for server logs.`);
+        const requestPath = new URL(String(args[0])).pathname;
+        if (response.status === 401) showBackendError(`Your sign-in session expired or is no longer valid. Sign in again before continuing.\nBackend request: ${requestPath}\nHTTP 401 ${response.statusText}`);
+        else showBackendError(`Error code: ${code}\nBackend request failed: ${requestPath}\nHTTP ${response.status} ${response.statusText}\nCheck the corresponding private Actions run for server logs.`);
       }
       return response;
     } catch (error) {
@@ -239,7 +241,7 @@
     } catch { status.textContent = "Windows runner: status unavailable"; status.dataset.state = "error"; status.title = "Could not query GitHub Actions runner status. Retry sign-in or check GitHub Actions."; }
   }
 
-  function clearSession(message = "") {
+  function clearSession(message = "", showAsError = false) {
     sessionToken = null;
     sessionExpiresAt = 0;
     setFormLocked(trackingJob);
@@ -260,13 +262,14 @@
     dispatchRecovery.hidden = true;
     if (bridgeOrigin) {
       badge.hidden = true;
-      setMessage(message);
+      setMessage(showAsError ? "" : message);
+      if (showAsError && message && !document.querySelector(".error-toast")) showBackendError(message);
     }
   }
 
   function ensureSession() {
     if (sessionToken && Date.now() < sessionExpiresAt) return true;
-    clearSession("Your short-lived sign-in expired. Sign in again before submitting.");
+    clearSession("Your sign-in session expired. Sign in again before submitting.", true);
     return false;
   }
 
@@ -451,7 +454,7 @@
         progressSpinner.hidden = true;
         cancelButton.hidden = true;
         progressTitle.textContent = "Tracking expired";
-        clearSession("Sign in again to recover tracking for this request.");
+        clearSession("Your sign-in session expired. Sign in again to recover tracking for this request.", true);
         setBadge("TRACKING EXPIRED");
         return;
       }
@@ -590,7 +593,7 @@
       if (response.ok && result.ok && startTracking(requestId, result)) return;
       if (response.status === 404) return;
       if (response.status === 401) {
-        clearSession("Sign in again to check request status.");
+        clearSession("Your sign-in session expired. Sign in again to check request status.", true);
         return;
       }
       dispatchRecovery.hidden = false;
@@ -664,7 +667,7 @@
       });
       const result = await response.json().catch(() => ({}));
       if (response.status === 401) {
-        clearSession("Your sign-in expired. Sign in again before submitting.");
+        clearSession("Your sign-in session expired. Sign in again before submitting.", true);
       } else if (response.status === 429) {
         setMessage("A request was submitted recently. Wait a moment before trying again.", "error");
       } else if (!response.ok || result.ok !== true) {
@@ -723,7 +726,7 @@
         redirect: "error",
       });
       if (sessionToken !== token) return;
-      if (response.status === 401) clearSession("Sign in again to redeploy the site.");
+      if (response.status === 401) clearSession("Your sign-in session expired. Sign in again to redeploy the site.", true);
       status.textContent = response.ok
         ? "Publish requested. Check Publish Actions for the result."
         : "Publish could not be confirmed. Check Publish Actions before retrying.";
