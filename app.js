@@ -78,6 +78,8 @@
   let captionRequest = null;
   let captionUrl = null;
   let captionAvailability = "unknown";
+  let captionChecking = false;
+  let sttPreference = "local-tiny";
   let speechControlsLocked = true;
   const seenProgress = new Set();
 
@@ -145,8 +147,24 @@
 
   function updateSpeechControls() {
     ttsSelect.disabled = speechControlsLocked;
-    sttSelect.disabled = speechControlsLocked || captionAvailability === "available";
-    sttSelect.title = captionAvailability === "available" ? "YouTube captions are available, so speech recognition is unnecessary." : "";
+    const checkPending = Boolean(captionUrl) && captionChecking;
+    const captionsAvailable = Boolean(captionUrl) && !captionChecking && captionAvailability === "available";
+    if (!captionUrl || checkPending || captionsAvailable) sttSelect.value = "disabled";
+    else if (sttSelect.value === "disabled" && sttPreference !== "disabled") sttSelect.value = sttPreference;
+    sttSelect.disabled = speechControlsLocked || !captionUrl || captionChecking || captionAvailability === "available";
+    sttSelect.title = speechControlsLocked
+      ? "Sign in to use the request form."
+      : !captionUrl
+        ? "Enter a YouTube video link to check captions before choosing a speech-to-text model."
+        : captionChecking
+          ? "Speech-to-text choices unlock when the caption check finishes."
+          : captionAvailability === "available"
+            ? "YouTube captions are available, so speech recognition is unnecessary for this video."
+            : "Choose a speech-to-text model if the runner cannot use captions.";
+  }
+
+  function updateSubmitControl(locked = false) {
+    submitButton.disabled = !SUBMISSIONS_ENABLED || locked || captionChecking || busy || trackingJob || !sessionToken;
   }
 
   function cancelCaptionCheck() {
@@ -154,6 +172,7 @@
     captionTimer = null;
     captionRequest?.abort();
     captionRequest = null;
+    captionChecking = false;
   }
 
   function scheduleCaptionCheck() {
@@ -166,10 +185,17 @@
     } catch {
       // The form validates the link on submission.
     }
-    updateSpeechControls();
-    if (!captionUrl) return;
+    if (!captionUrl) {
+      sttSelect.value = "disabled";
+      updateSpeechControls();
+      updateSubmitControl();
+      return;
+    }
 
+    captionChecking = true;
     captionStatus.textContent = "Checking YouTube captions…";
+    updateSpeechControls();
+    updateSubmitControl();
     const url = captionUrl;
     const token = sessionToken;
     const controller = new AbortController();
@@ -195,6 +221,7 @@
       }
       if (captionRequest !== controller || sessionToken !== token) return;
       captionRequest = null;
+      captionChecking = false;
       captionAvailability = state;
       captionStatus.dataset.state = state === "unknown" ? "error" : "";
       if (state === "unknown") showBackendError("Caption check inconclusive: YouTube responded, but the response contained no usable caption-track metadata. This is different from a failed request. The runner will check again before transcribing.");
@@ -204,6 +231,7 @@
         unknown: "YouTube did not provide enough caption metadata to confirm availability. The runner will check again before transcribing.",
       }[state];
       updateSpeechControls();
+      updateSubmitControl();
     }, 350);
   }
 
@@ -219,7 +247,7 @@
     redeployButton.title = "Redeploy site";
     languageSelect.disabled = !SUBMISSIONS_ENABLED;
     formats.disabled = !SUBMISSIONS_ENABLED;
-    submitButton.disabled = !SUBMISSIONS_ENABLED || busy || trackingJob;
+    updateSubmitControl();
     setBadge("OWNER SIGNED IN", "ready");
     setMessage(SUBMISSIONS_ENABLED ? "Signed in." : "GitHub sign-in verified. Submissions remain paused until private processing and MP3 email delivery pass an end-to-end check.", "success");
     if (SUBMISSIONS_ENABLED) void checkRunnerStatus(token);
@@ -403,7 +431,7 @@
     speechControlsLocked = input.disabled;
     updateSpeechControls();
     formats.disabled = paused || disabled || !sessionToken;
-    submitButton.disabled = paused || disabled || busy || trackingJob || !sessionToken;
+    updateSubmitControl(disabled);
   }
 
   function addProgress(message, state = "pending") {
@@ -620,6 +648,10 @@
       return;
     }
     if (!ensureSession() || busy || trackingJob) return;
+    if (captionChecking) {
+      setMessage("Wait for the YouTube caption check to finish before submitting.", "error");
+      return;
+    }
 
     let youtubeUrl;
     let options;
@@ -849,6 +881,7 @@
     defaultPrompts = {}; promptText.value = ""; promptPanel.close();
   });
   input.addEventListener("input", scheduleCaptionCheck);
+  sttSelect.addEventListener("change", () => { sttPreference = sttSelect.value; });
   form.addEventListener("submit", submitRequest);
   cancelButton.addEventListener("click", cancelRequest);
 

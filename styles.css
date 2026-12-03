@@ -92,8 +92,6 @@ button span { padding-left: 8px; }
 .actions-link span { padding-left: 4px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-.trust-row { display: flex; justify-content: center; flex-wrap: wrap; gap: 27px; margin-top: 28px; color: #a9b5ab; font-size: 11px; }
-.trust-row > div { display: flex; align-items: center; gap: 8px; }
 .trust-icon { color: var(--green); font-size: 14px; }
 
 .how { display: grid; grid-template-columns: .78fr 1.6fr; gap: 45px; padding: 33px 0 42px; border-top: 1px solid rgba(255,255,255,.09); }
@@ -124,7 +122,6 @@ footer a { font-size: 10px; }
   button { width: 100%; }
   .progress-heading { flex-wrap: wrap; }
   .cancel-button { width: auto; margin-left: auto; }
-  .trust-row { gap: 13px 20px; font-size: 10px; }
   .how { display: block; padding: 28px 0 33px; }
   .steps { grid-template-columns: 1fr; gap: 19px; margin-top: 25px; }
   .steps p { max-width: 340px; }
@@ -198,7 +195,6 @@ button:not(:disabled):hover { border-color: #174b2d; background: #174b2d; }
 .setup-note { color: var(--muted); font-size: 13px; line-height: 1.55; }
 .setup-note[data-state="error"] { color: #9b3027; }
 .setup-note[data-state="success"] { color: var(--green); }
-.trust-row { justify-content: flex-start; gap: 26px; margin-top: 28px; color: #4e594f; font-size: 12px; }
 .trust-icon { color: var(--green); font-size: 15px; }
 .how { grid-template-columns: .8fr 1.6fr; gap: 42px; padding: 34px 0 20px; border-top-color: var(--line); }
 .section-intro .eyebrow { margin-bottom: 9px; }
@@ -271,7 +267,6 @@ footer a { font-size: 12px; }
   .request-row { flex-direction: column; }
   .request-row input, .request-row button, .auth-row button { width: 100%; }
   .auth-row { flex-wrap: wrap; }
-  .trust-row { align-items: flex-start; flex-direction: column; gap: 10px; }
   .section-intro h2 { font-size: 22px; }
   .privacy-note { padding: 14px; }
   .walkthrough-intro { padding-top: 34px; }
@@ -352,8 +347,6 @@ body.dashboard .request-panel .request-card { padding: 10px 18px; }
 .request-panel .request-options fieldset { gap: 5px 14px; padding: 8px; }
 .request-panel .request-row input { height: 40px; }
 .request-panel .request-row button { min-height: 40px; }
-.request-panel .trust-row { width: min(100%, 920px); justify-content: flex-start; margin: .65rem auto 0; }
-body.dashboard footer { padding: 12px 0 18px; }
 #library-panel { margin-bottom: 1.5rem; padding: 1.5rem; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
 #library-panel h2 { margin: 0 0 1rem; }
 
@@ -373,9 +366,6 @@ dialog pre { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 80vw; }
   .dashboard-intro h1 { font-size: clamp(32px, 8vw, 42px); }
   .dashboard-intro .intro { max-width: 580px; font-size: 12px; }
   .request-panel .request-card { max-width: 620px; }
-}
-@media (max-width: 520px) {
-  .request-panel .trust-row { width: 100%; }
 }
 #prompt-panel .dialog-close, dialog .dialog-close { position: absolute; top: 14px; right: 14px; width: 36px; height: 36px; border: 0; border-radius: 50%; color: var(--muted); background: var(--panel-soft); font-size: 24px; cursor: pointer; }
 #prompt-panel h2 { padding-right: 42px; }
