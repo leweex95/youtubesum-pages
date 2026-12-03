@@ -98,7 +98,7 @@
     const toast = document.createElement("aside");
     toast.className = "error-toast"; toast.setAttribute("role", "alert");
     const text = document.createElement("p"); text.textContent = message;
-    const close = document.createElement("button"); close.type = "button"; close.textContent = "×"; close.setAttribute("aria-label", "Dismiss error");
+    const close = document.createElement("button"); close.className = "error-toast-close"; close.type = "button"; close.textContent = "×"; close.setAttribute("aria-label", "Dismiss error");
     const expand = document.createElement("button"); expand.type = "button"; expand.textContent = "Full details";
     const timer = window.setTimeout(() => toast.remove(), 15000);
     close.addEventListener("click", () => { window.clearTimeout(timer); toast.remove(); });
@@ -139,7 +139,7 @@
   }
 
   function setBadge(message, state = "") {
-    badge.replaceChildren(document.createTextNode("● " + message));
+    badge.replaceChildren(document.createTextNode(message));
     badge.dataset.state = state;
     badge.hidden = !sessionToken && !trackingJob;
   }
@@ -247,9 +247,10 @@
     languageSelect.disabled = !SUBMISSIONS_ENABLED;
     formats.disabled = !SUBMISSIONS_ENABLED;
     updateSubmitControl();
-    setBadge("OWNER SIGNED IN", "ready");
+    setBadge("Owner signed in", "ready");
     setMessage(SUBMISSIONS_ENABLED ? "" : "GitHub sign-in verified. Submissions remain paused until private processing and MP3 email delivery pass an end-to-end check.", SUBMISSIONS_ENABLED ? "" : "success");
     if (SUBMISSIONS_ENABLED) void checkRunnerStatus(token);
+    if (SUBMISSIONS_ENABLED) void loadPrompts({ quiet: true }).catch(() => {});
     speechControlsLocked = !SUBMISSIONS_ENABLED || busy || trackingJob;
     scheduleCaptionCheck();
     updateRetryControls();
@@ -861,30 +862,92 @@
   const promptName = document.getElementById("prompt-name");
   const promptText = document.getElementById("prompt-text");
   const promptFeedback = document.getElementById("prompt-feedback");
-  function showPrompt() { promptText.value = requestPrompts[promptName.value] ?? defaultPrompts[promptName.value] ?? ""; }
+  const promptValidation = document.getElementById("prompt-validation");
+  const promptTokenCount = document.getElementById("prompt-token-count");
+  const requestPromptButton = document.getElementById("save-request-prompt");
+  const defaultPromptButton = document.getElementById("save-default-prompt");
+  let promptLoadPromise = null;
+  let promptsLoaded = false;
+
+  function requiredPromptTokens(name = promptName.value) {
+    return new Set((defaultPrompts[name]?.match(/\{[a-z][a-z0-9_]*\}/g) || []));
+  }
+
+  function validatePrompt() {
+    const text = promptText.value;
+    const required = requiredPromptTokens();
+    const present = new Set(text.match(/\{[a-z][a-z0-9_]*\}/g) || []);
+    const missing = [...required].filter(token => !present.has(token));
+    const unsupported = [...present].filter(token => !required.has(token));
+    const problem = !text.trim()
+      ? "Instructions cannot be empty."
+      : text.length > 6000
+        ? "Instructions must be 6,000 characters or fewer."
+      : missing.length
+        ? `Required placeholder${missing.length === 1 ? "" : "s"} missing: ${missing.join(", ")}. Restore the exact token${missing.length === 1 ? "" : "s"} before saving.`
+        : unsupported.length
+          ? `Unknown placeholder${unsupported.length === 1 ? "" : "s"}: ${unsupported.join(", ")}. Use only the placeholders supplied to this prompt.`
+          : "";
+    const valid = promptsLoaded && !problem;
+    promptValidation.textContent = problem;
+    promptValidation.hidden = !problem;
+    promptText.setAttribute("aria-invalid", String(Boolean(problem)));
+    requestPromptButton.disabled = !valid;
+    defaultPromptButton.disabled = !valid;
+    const characterCount = text.length;
+    const tokenEstimate = Math.ceil(characterCount / 4);
+    promptTokenCount.textContent = `≈ ${tokenEstimate.toLocaleString()} tokens · ${characterCount.toLocaleString()} characters`;
+    return valid;
+  }
+
+  function showPrompt() {
+    promptText.value = requestPrompts[promptName.value] ?? defaultPrompts[promptName.value] ?? "";
+    promptFeedback.textContent = "";
+    validatePrompt();
+  }
+
+  async function loadPrompts({ quiet = false } = {}) {
+    if (promptsLoaded) return defaultPrompts;
+    if (promptLoadPromise) return promptLoadPromise;
+    if (!sessionToken || !bridgeOrigin) throw new Error("Prompt settings need an active owner session.");
+    promptLoadPromise = (async () => {
+      const requestFetch = quiet ? nativeFetch : backendFetch;
+      const response = await requestFetch(`${bridgeOrigin}/api/prompts`, {headers:{Authorization:`Bearer ${sessionToken}`}, cache:"no-store"});
+      const result = await response.json();
+      if (!response.ok || !result.ok || !result.prompts || typeof result.prompts !== "object") throw new Error("Prompt lookup failed.");
+      defaultPrompts = result.prompts;
+      promptsLoaded = true;
+      showPrompt();
+      return defaultPrompts;
+    })();
+    try { return await promptLoadPromise; }
+    finally { promptLoadPromise = null; }
+  }
+
   document.getElementById("open-prompts").addEventListener("click", async () => {
     if (!ensureSession() || busy || trackingJob) return;
-    promptPanel.showModal();
-    promptFeedback.textContent = "Loading prompts…";
+    promptPanel.show();
+    document.body.classList.add("prompt-open");
+    promptFeedback.textContent = promptsLoaded ? "" : "Loading prompts…";
+    if (promptsLoaded) { showPrompt(); return; }
     try {
-      const response = await backendFetch(`${bridgeOrigin}/api/prompts`, {headers:{Authorization:`Bearer ${sessionToken}`}, cache:"no-store"});
-      const result = await response.json();
-      if (!response.ok || !result.ok) throw new Error();
-      defaultPrompts = result.prompts;
-      showPrompt();
+      await loadPrompts();
       promptFeedback.textContent = "";
     } catch { promptFeedback.textContent = "Could not load prompts. Close and reopen to retry."; }
   });
+  promptPanel.addEventListener("close", () => document.body.classList.remove("prompt-open"));
+  promptPanel.addEventListener("cancel", () => promptPanel.close());
   document.getElementById("close-prompts").addEventListener("click", () => promptPanel.close());
   promptName.addEventListener("change", showPrompt);
-  document.getElementById("save-request-prompt").addEventListener("click", () => {
-    if (!promptText.value.trim()) { promptFeedback.textContent = "Instructions cannot be empty."; return; }
+  promptText.addEventListener("input", () => { promptFeedback.textContent = ""; validatePrompt(); });
+  requestPromptButton.addEventListener("click", () => {
+    if (!validatePrompt()) return;
     requestPrompts[promptName.value] = promptText.value;
     promptFeedback.textContent = "Saved for the next accepted request only.";
   });
-  document.getElementById("save-default-prompt").addEventListener("click", async (event) => {
-    if (!ensureSession() || !promptText.value.trim()) return;
-    event.target.disabled = true;
+  defaultPromptButton.addEventListener("click", async () => {
+    if (!ensureSession() || !validatePrompt()) return;
+    defaultPromptButton.disabled = true;
     try {
       const response = await backendFetch(`${bridgeOrigin}/api/prompts`, {method:"POST", headers:{Authorization:`Bearer ${sessionToken}`, "Content-Type":"application/json"}, body:JSON.stringify({name:promptName.value,text:promptText.value})});
       const result = await response.json();
@@ -893,7 +956,7 @@
       delete requestPrompts[promptName.value];
       promptFeedback.textContent = "Default committed to the private repository.";
     } catch { promptFeedback.textContent = "Default was not saved. Your text is preserved; retry when the bridge is available."; }
-    finally { event.target.disabled = false; }
+    finally { validatePrompt(); }
   });
   signOutButton.addEventListener("click", () => {
     clearSession("Signed out. Sign in again to submit another request.");
@@ -903,7 +966,7 @@
     document.getElementById("library-items").replaceChildren();
     selectedHistory.clear();
     for (const name of Object.keys(requestPrompts)) delete requestPrompts[name];
-    defaultPrompts = {}; promptText.value = ""; promptPanel.close();
+    defaultPrompts = {}; promptsLoaded = false; promptText.value = ""; promptPanel.close(); validatePrompt();
   });
   input.addEventListener("input", scheduleCaptionCheck);
   sttSelect.addEventListener("change", () => { sttPreference = sttSelect.value; });
