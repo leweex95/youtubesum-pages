@@ -168,6 +168,8 @@ export async function handleRequest(request, env) {
 
   if (url.pathname === "/api/library/resend" && request.method === "OPTIONS") return preflight(request, env);
   if (url.pathname === "/api/library/resend" && request.method === "POST") return resendLibrary(request, env);
+  if (url.pathname === "/api/library/delete" && request.method === "OPTIONS") return preflight(request, env);
+  if (url.pathname === "/api/library/delete" && request.method === "POST") return deleteLibrary(request, env);
 
   if (url.pathname === "/api/library/record" && request.method === "POST") {
     return saveLibraryRecord(request, env);
@@ -767,8 +769,12 @@ async function getLibrary(request, env) {
     return jsonResponse({ ok: false, error: "invalid_request" }, 400, request, env);
   }
   try {
-    let syncPending = true;
-    while (syncPending) syncPending = await importMissingLibraryArchives(request, env);
+    const forceSync = url.searchParams.get("refresh") === "1";
+    if (forceSync || await shouldSyncLibraryArchives(env)) {
+      let syncPending = true;
+      while (syncPending) syncPending = await importMissingLibraryArchives(request, env);
+      await markLibraryArchivesSynced(env);
+    }
   } catch {
     // Never present a stale/empty D1 result as the complete archive when the
     // private GitHub archive could not be checked.
@@ -797,6 +803,23 @@ async function getLibrary(request, env) {
   }));
   const total = Number(count?.total || 0);
   return jsonResponse({ ok: true, items, total, next_offset: offset + items.length < total ? offset + items.length : null }, 200, request, env);
+}
+
+const LIBRARY_ARCHIVE_SYNC_INTERVAL_MS = 60_000;
+
+async function shouldSyncLibraryArchives(env) {
+  const row = await env.SUMMARY_DB.prepare(
+    "SELECT checked_at FROM library_sync_state WHERE sync_key = ?",
+  ).bind("archives").first();
+  const checkedAt = row?.checked_at ? Date.parse(row.checked_at) : NaN;
+  return !Number.isFinite(checkedAt) || Date.now() - checkedAt >= LIBRARY_ARCHIVE_SYNC_INTERVAL_MS;
+}
+
+async function markLibraryArchivesSynced(env) {
+  const now = new Date().toISOString();
+  await env.SUMMARY_DB.prepare(
+    "INSERT INTO library_sync_state (sync_key, checked_at) VALUES (?, ?) ON CONFLICT(sync_key) DO UPDATE SET checked_at = excluded.checked_at",
+  ).bind("archives", now).run();
 }
 
 async function importMissingLibraryArchives(request, env) {
@@ -1648,4 +1671,91 @@ async function resendLibrary(request, env) {
   }
   const response = await fetch(`${GITHUB_API}/repos/${env.REPOSITORY_OWNER}/${env.REPOSITORY_NAME}/actions/workflows/resend-library.yml/dispatches`, {method:"POST", headers:githubHeaders(token),body:JSON.stringify({ref:env.WORKFLOW_REF,inputs:{video_ids:JSON.stringify(ids)}})});
   return jsonResponse({ok:response.ok},response.ok ? 202 : 502,request,env);
+}
+
+async function deleteLibrary(request, env) {
+  if (!isAllowedPagesOrigin(request, env) || !await hasOwnerSession(request, env)) {
+    return jsonResponse({ok:false,error:"unauthorized"},401,request,env);
+  }
+  const body = await readJsonLimited(request).catch(() => null);
+  const ids = body?.video_ids;
+  if (!Array.isArray(ids) || !ids.length || ids.length > 20 ||
+      ids.some(id => typeof id !== "string" || !/^[A-Za-z0-9_-]{11}$/.test(id)) ||
+      new Set(ids).size !== ids.length) {
+    return jsonResponse({ok:false,error:"invalid_selection"},400,request,env);
+  }
+  if (!env.SUMMARY_DB) return jsonResponse({ok:false,error:"library_unavailable"},503,request,env);
+
+  let token;
+  try {
+    token = await createInstallationToken(env, {contents:"write"});
+  } catch {
+    return jsonResponse({ok:false,error:"repository_delete_unavailable"},502,request,env);
+  }
+  const deleted = [];
+  const failed = [];
+  for (const id of ids) {
+    try {
+      const path = `${GITHUB_API}/repos/${env.REPOSITORY_OWNER}/${env.REPOSITORY_NAME}/contents/learning-bank/${id}.json.gz`;
+      const archive = await fetch(`${path}?ref=${encodeURIComponent(env.WORKFLOW_REF)}`, {
+        headers:githubHeaders(token), signal:AbortSignal.timeout(12000),
+      });
+      if (archive.status === 404) {
+        deleted.push(id);
+        continue;
+      }
+      if (!archive.ok) {
+        failed.push({video_id:id,error:"archive_read_failed"});
+        continue;
+      }
+      const record = await archive.json().catch(() => ({}));
+      if (typeof record.sha !== "string" || !record.sha) {
+        failed.push({video_id:id,error:"archive_sha_missing"});
+        continue;
+      }
+      const removal = await fetch(path, {
+        method:"DELETE", headers:githubHeaders(token), signal:AbortSignal.timeout(12000),
+        body:JSON.stringify({
+          message:`Permanently delete Learning bank entry ${id}`,
+          sha:record.sha,
+          branch:env.WORKFLOW_REF,
+        }),
+      });
+      if (!removal.ok && removal.status !== 404) {
+        failed.push({video_id:id,error:"repository_delete_failed"});
+        continue;
+      }
+      deleted.push(id);
+    } catch {
+      failed.push({video_id:id,error:"repository_delete_failed"});
+    }
+  }
+
+  if (deleted.length) {
+    try {
+      const placeholders = deleted.map(() => "?").join(",");
+      const remaining = await env.SUMMARY_DB.prepare(
+        `SELECT keywords_json FROM summaries WHERE video_id NOT IN (${placeholders})`,
+      ).bind(...deleted).all();
+      const vocabulary = new Map();
+      for (const row of remaining.results || []) {
+        for (const keyword of parseJsonArray(row.keywords_json)) {
+          const item = normalizeKeywords([keyword])[0];
+          if (item && !vocabulary.has(item.normalized)) vocabulary.set(item.normalized,item.keyword);
+        }
+      }
+      const statements = [
+        env.SUMMARY_DB.prepare(`DELETE FROM summaries WHERE video_id IN (${placeholders})`).bind(...deleted),
+        env.SUMMARY_DB.prepare("DELETE FROM library_keywords"),
+        ...[...vocabulary].map(([normalized,keyword]) => env.SUMMARY_DB.prepare(
+          "INSERT OR IGNORE INTO library_keywords (normalized, keyword) VALUES (?, ?)",
+        ).bind(normalized,keyword)),
+      ];
+      await env.SUMMARY_DB.batch(statements);
+    } catch {
+      return jsonResponse({ok:false,error:"database_delete_failed",deleted:[],failed:[...failed,...deleted.map(video_id => ({video_id,error:"database_delete_failed"}))]},502,request,env);
+    }
+  }
+  const status = failed.length ? 207 : 200;
+  return jsonResponse({ok:failed.length === 0,deleted,failed},status,request,env);
 }

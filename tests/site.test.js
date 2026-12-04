@@ -53,3 +53,17 @@ test("walkthrough explains the data boundary and practical limits", async () => 
   assert.match(html, /regular code with explicit tests/);
   assert.match(html, /not a durable job service/);
 });
+
+test("Learning bank refreshes on demand and confirms permanent repository deletion", async () => {
+  const [html, script, css] = await Promise.all([read("index.html"), read("app.js"), read("styles.css")]);
+  assert.match(html, /id="refresh-library"[^>]*aria-label="Refresh learning bank"/);
+  assert.match(html, /id="delete-library"[^>]*disabled>Delete selected/);
+  assert.match(html, /id="library-delete-confirm"[^>]*aria-labelledby="library-delete-title"/);
+  assert.match(html, /This permanently removes the selected videos, transcripts, summaries, and narration files from the private repository and the Learning bank\./);
+  assert.match(html, /id="confirm-library-delete"[^>]*>Delete permanently/);
+  assert.match(script, /api\/library\/delete/);
+  assert.match(script, /refresh=1/);
+  assert.match(script, /Date\.now\(\) - libraryLoadedAt > 45_000/);
+  assert.match(css, /\.library-header-actions \{ display: flex;/);
+  assert.match(css, /\.library-delete-dialog::backdrop/);
+});

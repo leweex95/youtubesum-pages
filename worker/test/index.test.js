@@ -22,7 +22,9 @@ const baseEnv = {
 function memoryLibraryDb() {
   const videos = new Map();
   const keywords = new Map();
+  const syncState = new Map();
   return {
+    seedVideo(id, record) { videos.set(id, record); },
     prepare(sql) {
       let values = [];
       return {
@@ -31,6 +33,10 @@ function memoryLibraryDb() {
         async all() {
           if (sql === "SELECT video_id FROM summaries") {
             return { results: [...videos.keys()].map((video_id) => ({ video_id })) };
+          }
+          if (sql.startsWith("SELECT keywords_json FROM summaries WHERE video_id NOT IN")) {
+            const excluded = new Set(values);
+            return { results: [...videos.entries()].filter(([id]) => !excluded.has(id)).map(([, row]) => ({ keywords_json: row.keywords_json })) };
           }
           if (sql.includes("FROM library_keywords")) {
             return { results: [...keywords.values()].sort((a, b) => a.normalized.localeCompare(b.normalized)) };
@@ -44,11 +50,17 @@ function memoryLibraryDb() {
         },
         async first() {
           if (sql.includes("COUNT(*)")) return { total: videos.size };
+          if (sql.includes("FROM library_sync_state")) return syncState.has(values[0]) ? {checked_at:syncState.get(values[0])} : null;
           if (sql.includes("WHERE video_id =")) {
             const row = videos.get(values[0]);
             return row ? { ...row } : null;
           }
           return null;
+        },
+        async run() {
+          if (sql.startsWith("INSERT INTO library_sync_state")) syncState.set(values[0], values[1]);
+          else if (sql.startsWith("DELETE FROM summaries WHERE video_id =")) videos.delete(values[0]);
+          return { success:true };
         },
       };
     },
@@ -65,6 +77,10 @@ function memoryLibraryDb() {
           });
         } else if (statement.sql.startsWith("INSERT OR IGNORE INTO library_keywords")) {
           if (!keywords.has(values[0])) keywords.set(values[0], { normalized: values[0], keyword: values[1] });
+        } else if (statement.sql.startsWith("DELETE FROM summaries WHERE video_id IN")) {
+          for (const id of values) videos.delete(id);
+        } else if (statement.sql === "DELETE FROM library_keywords") {
+          keywords.clear();
         }
       }
       return [];
@@ -866,6 +882,8 @@ test("prompt persistence and resend require the owner and reject malformed chang
     ["/api/prompts", {name:"concise",text:"missing placeholders"}],
     ["/api/library/resend", {video_ids:["../../secrets"]}],
     ["/api/library/resend", {video_ids:[]}],
+    ["/api/library/delete", {video_ids:["../../secrets"]}],
+    ["/api/library/delete", {video_ids:[]}],
   ]) {
     const request = token => new Request(`https://bridge.workers.dev${path}`, {method:"POST",headers:{Origin:baseEnv.PAGES_ORIGIN,"Content-Type":"application/json",...(token ? {Authorization:`Bearer ${token}`} : {})},body:JSON.stringify(body)});
     assert.equal((await handleRequest(request(),baseEnv)).status,401);
@@ -943,14 +961,74 @@ test("Learning bank imports legacy private GitHub archives before listing D1", a
     assert.deepEqual(detail.item.summaries, { concise: "Archived summary." });
     assert.ok(calls.some(({ url }) => url.includes("/contents/learning-bank/H-XChPzuhX4.json.gz?ref=main")));
 
+    const listingCallsBeforeCacheHit = calls.filter(({url}) => url.includes("/contents/learning-bank?ref=main")).length;
+    const cachedResponse = await handleRequest(new Request("https://bridge.workers.dev/api/library", {
+      headers: { Origin: env.PAGES_ORIGIN, Authorization: `Bearer ${session.token}` },
+    }), env);
+    assert.equal(cachedResponse.status, 200);
+    assert.equal(calls.filter(({url}) => url.includes("/contents/learning-bank?ref=main")).length, listingCallsBeforeCacheHit);
+
     globalThis.fetch = async (input) => String(input).endsWith("/app/installations/67890/access_tokens")
       ? Response.json({ token: "temporary-installation-token" }, { status: 201 })
       : new Response("forbidden", { status: 403 });
-    const unavailable = await handleRequest(new Request("https://bridge.workers.dev/api/library", {
+    const unavailable = await handleRequest(new Request("https://bridge.workers.dev/api/library?refresh=1", {
       headers: { Origin: env.PAGES_ORIGIN, Authorization: `Bearer ${session.token}` },
     }), env);
     assert.equal(unavailable.status, 503);
     assert.deepEqual(await unavailable.json(), { ok: false, error: "library_archive_sync_unavailable" });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Learning bank deletion commits archive removal and deletes its D1 record", async () => {
+  const generated = await crypto.subtle.generateKey(
+    { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: Uint8Array.of(1, 0, 1), hash: "SHA-256" },
+    true,
+    ["sign", "verify"],
+  );
+  const pkcs8 = Buffer.from(await crypto.subtle.exportKey("pkcs8", generated.privateKey));
+  const privateKey = createPrivateKey({ key: pkcs8, format: "der", type: "pkcs8" }).export({ format: "pem", type: "pkcs1" }).toString();
+  const db = memoryLibraryDb();
+  const videoId = "jNQXAC9IVRw";
+  db.seedVideo(videoId, {
+    video_id:videoId, title:"Saved video", video_url:`https://www.youtube.com/watch?v=${videoId}`,
+    summarized_at:"2026-12-04T11:00:00Z", output_language:"en", summaries_json:'{"concise":"Notes"}',
+    keywords_json:'["history"]', updated_at:"2026-12-04T11:00:00Z",
+  });
+  const env = { ...baseEnv, GITHUB_APP_PRIVATE_KEY: privateKey, SUMMARY_DB: db };
+  const session = await createSessionToken("leweex95", "74991597", env);
+  const originalFetch = globalThis.fetch;
+  let deleteCommitted = false;
+  globalThis.fetch = async (input, init = {}) => {
+    const url = String(input);
+    if (url.endsWith("/app/installations/67890/access_tokens")) {
+      assert.deepEqual(JSON.parse(init.body).permissions,{contents:"write"});
+      return Response.json({token:"temporary-installation-token"},{status:201});
+    }
+    if (url.includes(`/contents/learning-bank/${videoId}.json.gz?ref=main`) && (!init.method || init.method === "GET")) {
+      return Response.json({sha:"archive-content-sha"});
+    }
+    if (url.endsWith(`/contents/learning-bank/${videoId}.json.gz`) && init.method === "DELETE") {
+      const body = JSON.parse(init.body);
+      assert.equal(body.sha,"archive-content-sha");
+      assert.equal(body.branch,"main");
+      assert.match(body.message,/Permanently delete/);
+      deleteCommitted = true;
+      return Response.json({commit:{sha:"delete-commit-sha"}});
+    }
+    throw new Error(`Unexpected GitHub request: ${url}`);
+  };
+  try {
+    const request = new Request("https://bridge.workers.dev/api/library/delete", {
+      method:"POST", headers:{Origin:env.PAGES_ORIGIN,Authorization:`Bearer ${session.token}`,"Content-Type":"application/json"},
+      body:JSON.stringify({video_ids:[videoId]}),
+    });
+    const response = await handleRequest(request,env);
+    assert.equal(response.status,200);
+    assert.deepEqual(await response.json(),{ok:true,deleted:[videoId],failed:[]});
+    assert.equal(deleteCommitted,true);
+    assert.equal((await db.prepare("SELECT video_id FROM summaries WHERE video_id = ?").bind(videoId).first()),null);
   } finally {
     globalThis.fetch = originalFetch;
   }

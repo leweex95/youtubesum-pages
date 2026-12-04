@@ -48,7 +48,11 @@
       <section id="library-panel" role="tabpanel" aria-labelledby="library-tab" hidden>
         <header class="library-header">
           <div><h2>My learning bank</h2><p>Search your saved videos, filter by topic, or open one to revisit its transcript and notes.</p></div>
-          <button id="resend-library" type="button" disabled>Resend via email</button>
+          <div class="library-header-actions">
+            <button id="refresh-library" class="library-refresh" type="button" aria-label="Refresh learning bank" title="Refresh learning bank">↻</button>
+            <button id="resend-library" type="button" disabled>Resend via email</button>
+            <button id="delete-library" class="danger-button" type="button" disabled>Delete selected</button>
+          </div>
         </header>
         <p id="library-feedback" role="status"></p>
         <div class="library-controls">
@@ -183,7 +187,7 @@
 
       </section>
     </main>
-    <script src="app.js?v=20261204-learning-bank1" defer></script>
+    <script src="app.js?v=20261204-learning-bank2" defer></script>
   <dialog id="library-detail" class="library-detail-dialog" aria-labelledby="library-detail-title">
     <article class="library-detail-card">
       <header class="library-detail-header">
@@ -195,6 +199,18 @@
         <section class="library-notes-column" aria-labelledby="library-summary-heading"><h3 id="library-summary-heading">Summary and metadata</h3><dl id="library-metadata" class="library-metadata"></dl><div id="library-detail-keywords" class="library-detail-keywords"></div><div id="library-summaries" class="library-summaries"></div></section>
       </div>
     </article>
+  </dialog>
+  <dialog id="library-delete-confirm" class="library-delete-dialog" aria-labelledby="library-delete-title">
+    <form method="dialog" class="library-delete-card">
+      <p class="library-eyebrow">PERMANENT ACTION</p>
+      <h2 id="library-delete-title">Delete selected summaries?</h2>
+      <p id="library-delete-count"></p>
+      <p>This permanently removes the selected videos, transcripts, summaries, and narration files from the private repository and the Learning bank. This cannot be undone.</p>
+      <div class="library-delete-actions">
+        <button id="cancel-library-delete" class="secondary-button" value="cancel">Keep entries</button>
+        <button id="confirm-library-delete" class="danger-button" type="button">Delete permanently</button>
+      </div>
+    </form>
   </dialog>
   <dialog id="prompt-panel" aria-labelledby="prompt-panel-title">
     <header class="prompt-panel-head">
