@@ -93,6 +93,7 @@ test("Learning bank presents linked video metadata, multi-keyword filters, and a
   assert.match(css, /\.library-thumbnail/);
   assert.match(css, /justify-content: flex-end/);
   assert.match(css, /\.library-keyword-options-head/);
+  assert.match(css, /\.library-keyword-options input\[type="checkbox"\][^{]*\{[^}]*flex: 0 0 14px/);
   assert.match(css, /\.library-trace-panel/);
   assert.match(worker, /reproducibility_json/);
   assert.match(migration, /ADD COLUMN channel_url TEXT/);

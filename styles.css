@@ -368,7 +368,7 @@ body.dashboard .request-panel .request-card { padding: 10px 18px; }
 .library-keyword-options-head .library-keyword-clear { width: auto; min-height: 26px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-soft); color: var(--text); font-size: 10px; }
 .library-keyword-options label { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; color: var(--text); font-size: 11px; font-weight: 500; cursor: pointer; }
 .library-keyword-options label:hover { background: var(--panel-soft); }
-.library-keyword-options input[type="checkbox"] { width: 14px; height: 14px; margin: 0; accent-color: var(--green); }
+.library-keyword-options input[type="checkbox"] { display: block; flex: 0 0 14px; width: 14px; height: 14px; margin: 0; padding: 0; accent-color: var(--green); }
 .library-table-wrap { max-width: 100%; overflow: auto; border: 1px solid var(--line); border-radius: 10px; }
 #library-table { width: 100%; border-collapse: collapse; text-align: left; font-size: 12px; }
 #library-table th { position: sticky; top: 0; z-index: 1; padding: 0; background: var(--panel-soft); color: var(--muted); white-space: nowrap; }
