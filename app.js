@@ -1058,30 +1058,52 @@
     libraryLoading = true;
     updateLibrarySelectionControls();
     libraryFeedback.textContent = `Deleting ${ids.length} ${ids.length === 1 ? "video" : "videos"} permanently…`;
+    let actionsUrl = "";
     try {
       const response = await backendFetch(`${bridgeOrigin}/api/library/delete`, {
         method:"POST", headers:{Authorization:`Bearer ${sessionToken}`,"Content-Type":"application/json"},
         body:JSON.stringify({video_ids:ids}),
       });
       const result = await response.json();
-      const deleted = Array.isArray(result.deleted) ? result.deleted : [];
-      if (deleted.length) {
-        const deletedIds = new Set(deleted);
-        libraryItems = libraryItems.filter((item) => !deletedIds.has(item.video_id));
-        for (const id of deletedIds) selectedHistory.delete(id);
-        renderLibrary();
-        libraryDeleteDialog.close();
+      actionsUrl = result.actions_url || "";
+      if (!response.ok || !result.request_id) throw new Error(result.error || "delete_workflow_dispatch_failed");
+      let completed = false;
+      for (let attempt = 0; attempt < 120; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+        const statusResponse = await backendFetch(`${bridgeOrigin}/api/library/delete/${encodeURIComponent(result.request_id)}`, {
+          headers:{Authorization:`Bearer ${sessionToken}`},
+        });
+        const status = await statusResponse.json();
+        actionsUrl = status.actions_url || actionsUrl;
+        if (!statusResponse.ok || status.state === "failed") throw new Error(status.error || "repository_delete_failed");
+        if (status.state === "completed") { completed = true; break; }
+        libraryFeedback.textContent = status.state === "in_progress"
+          ? "The repository is committing the permanent deletion…"
+          : "Deletion is queued in private Actions…";
       }
-      if (!response.ok && !deleted.length) throw new Error(result.error || "library_delete_failed");
-      const failedCount = Array.isArray(result.failed) ? result.failed.length : 0;
-      libraryFeedback.textContent = failedCount
-        ? `${deleted.length} deleted permanently; ${failedCount} could not be deleted. Keep those selected and retry.`
-        : `${deleted.length} ${deleted.length === 1 ? "video" : "videos"} deleted permanently from the repository and Learning bank.`;
+      if (!completed) throw new Error("delete_workflow_timeout");
+      const deletedIds = new Set(ids);
+      libraryItems = libraryItems.filter((item) => !deletedIds.has(item.video_id));
+      for (const id of deletedIds) selectedHistory.delete(id);
+      renderLibrary();
+      libraryDeleteDialog.close();
+      libraryFeedback.textContent = `${ids.length} ${ids.length === 1 ? "video" : "videos"} permanently deleted from the repository and Learning bank.`;
       try { await loadLibraryKeywords(); } catch { /* Deletion is complete even if filters need a reload. */ }
     } catch (error) {
-      libraryFeedback.textContent = error.message === "unauthorized"
+      const message = error.message === "unauthorized"
         ? "Your sign-in expired. Sign in again before deleting."
-        : "Deletion could not be confirmed. Check Actions and the private repository before retrying.";
+        : error.message === "delete_workflow_timeout"
+          ? "Deletion is still running. Check private Actions before retrying."
+          : `Deletion failed (${error.message || "unknown_error"}). No entry was removed from the Learning bank.`;
+      libraryFeedback.replaceChildren(document.createTextNode(message));
+      if (actionsUrl) {
+        const link = document.createElement("a");
+        link.href = actionsUrl;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = " Open Actions run";
+        libraryFeedback.append(link);
+      }
     } finally {
       libraryLoading = false;
       confirmLibraryDelete.disabled = false;

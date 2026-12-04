@@ -23,6 +23,7 @@ function memoryLibraryDb() {
   const videos = new Map();
   const keywords = new Map();
   const syncState = new Map();
+  const pendingDeletes = new Map();
   return {
     seedVideo(id, record) { videos.set(id, record); },
     prepare(sql) {
@@ -51,6 +52,7 @@ function memoryLibraryDb() {
         async first() {
           if (sql.includes("COUNT(*)")) return { total: videos.size };
           if (sql.includes("FROM library_sync_state")) return syncState.has(values[0]) ? {checked_at:syncState.get(values[0])} : null;
+          if (sql.includes("FROM pending_library_deletions")) return pendingDeletes.has(values[0]) ? {video_ids_json:pendingDeletes.get(values[0])} : null;
           if (sql.includes("WHERE video_id =")) {
             const row = videos.get(values[0]);
             return row ? { ...row } : null;
@@ -60,6 +62,8 @@ function memoryLibraryDb() {
         async run() {
           if (sql.startsWith("INSERT INTO library_sync_state")) syncState.set(values[0], values[1]);
           else if (sql.startsWith("DELETE FROM summaries WHERE video_id =")) videos.delete(values[0]);
+          else if (sql.startsWith("INSERT INTO pending_library_deletions")) pendingDeletes.set(values[0],values[1]);
+          else if (sql.startsWith("DELETE FROM pending_library_deletions")) pendingDeletes.delete(values[0]);
           return { success:true };
         },
       };
@@ -186,6 +190,12 @@ test("CORS preflight permits only the Pages origin and dispatch headers", async 
     },
   }), baseEnv);
   assert.equal(libraryOptions.status, 204);
+
+  const libraryDeleteStatusOptions = await handleRequest(new Request("https://bridge.workers.dev/api/library/delete/0123456789abcdef0123456789abcdef", {
+    method:"OPTIONS",
+    headers:{Origin:baseEnv.PAGES_ORIGIN,"Access-Control-Request-Method":"GET","Access-Control-Request-Headers":"authorization"},
+  }),baseEnv);
+  assert.equal(libraryDeleteStatusOptions.status,204);
 
   const denied = await handleRequest(new Request("https://bridge.workers.dev/api/dispatch", {
     method: "OPTIONS",
@@ -981,7 +991,7 @@ test("Learning bank imports legacy private GitHub archives before listing D1", a
   }
 });
 
-test("Learning bank deletion commits archive removal and deletes its D1 record", async () => {
+test("Learning bank deletion dispatches through Actions and removes D1 only after the commit succeeds", async () => {
   const generated = await crypto.subtle.generateKey(
     { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: Uint8Array.of(1, 0, 1), hash: "SHA-256" },
     true,
@@ -999,23 +1009,21 @@ test("Learning bank deletion commits archive removal and deletes its D1 record",
   const env = { ...baseEnv, GITHUB_APP_PRIVATE_KEY: privateKey, SUMMARY_DB: db };
   const session = await createSessionToken("leweex95", "74991597", env);
   const originalFetch = globalThis.fetch;
-  let deleteCommitted = false;
+  let deletionRun = {id:123,status:"queued",display_title:"Learning bank deletion 0123456789abcdef0123456789abcdef"};
+  let dispatchBody;
+  const requestedPermissions=[];
   globalThis.fetch = async (input, init = {}) => {
     const url = String(input);
     if (url.endsWith("/app/installations/67890/access_tokens")) {
-      assert.deepEqual(JSON.parse(init.body).permissions,{contents:"write"});
+      requestedPermissions.push(JSON.parse(init.body).permissions);
       return Response.json({token:"temporary-installation-token"},{status:201});
     }
-    if (url.includes(`/contents/learning-bank/${videoId}.json.gz?ref=main`) && (!init.method || init.method === "GET")) {
-      return Response.json({sha:"archive-content-sha"});
+    if (url.endsWith("/actions/workflows/delete-library.yml/dispatches")) {
+      dispatchBody=JSON.parse(init.body);
+      return new Response(null,{status:204});
     }
-    if (url.endsWith(`/contents/learning-bank/${videoId}.json.gz`) && init.method === "DELETE") {
-      const body = JSON.parse(init.body);
-      assert.equal(body.sha,"archive-content-sha");
-      assert.equal(body.branch,"main");
-      assert.match(body.message,/Permanently delete/);
-      deleteCommitted = true;
-      return Response.json({commit:{sha:"delete-commit-sha"}});
+    if (url.includes("/actions/workflows/delete-library.yml/runs?")) {
+      return Response.json({workflow_runs:[deletionRun]});
     }
     throw new Error(`Unexpected GitHub request: ${url}`);
   };
@@ -1025,11 +1033,103 @@ test("Learning bank deletion commits archive removal and deletes its D1 record",
       body:JSON.stringify({video_ids:[videoId]}),
     });
     const response = await handleRequest(request,env);
-    assert.equal(response.status,200);
-    assert.deepEqual(await response.json(),{ok:true,deleted:[videoId],failed:[]});
-    assert.equal(deleteCommitted,true);
+    assert.equal(response.status,202);
+    const queued=await response.json();
+    assert.equal(queued.state,"queued");
+    assert.equal(dispatchBody.ref,"main");
+    assert.deepEqual(JSON.parse(dispatchBody.inputs.video_ids),[videoId]);
+    assert.equal(dispatchBody.inputs.request_id,queued.request_id);
+    assert.notEqual((await db.prepare("SELECT video_id FROM summaries WHERE video_id = ?").bind(videoId).first()),null);
+
+    deletionRun={...deletionRun,status:"completed",conclusion:"success",display_title:`Learning bank deletion ${queued.request_id}`};
+    const status=await handleRequest(new Request(`https://bridge.workers.dev/api/library/delete/${queued.request_id}`,{
+      headers:{Origin:env.PAGES_ORIGIN,Authorization:`Bearer ${session.token}`},
+    }),env);
+    assert.equal(status.status,200);
+    assert.equal((await status.json()).state,"completed");
+    assert.deepEqual(requestedPermissions,[{actions:"write"},{actions:"read"}]);
     assert.equal((await db.prepare("SELECT video_id FROM summaries WHERE video_id = ?").bind(videoId).first()),null);
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("Learning bank deletion never requests GitHub App contents:write", async () => {
+  const generated = await crypto.subtle.generateKey(
+    { name:"RSASSA-PKCS1-v1_5",modulusLength:2048,publicExponent:Uint8Array.of(1,0,1),hash:"SHA-256" },true,["sign","verify"],
+  );
+  const pkcs8=Buffer.from(await crypto.subtle.exportKey("pkcs8",generated.privateKey));
+  const privateKey=createPrivateKey({key:pkcs8,format:"der",type:"pkcs8"}).export({format:"pem",type:"pkcs1"}).toString();
+  const env={...baseEnv,GITHUB_APP_PRIVATE_KEY:privateKey,SUMMARY_DB:memoryLibraryDb()};
+  const session=await createSessionToken("leweex95","74991597",env);
+  const originalFetch=globalThis.fetch;
+  globalThis.fetch=async (input,init={})=>{
+    if(String(input).endsWith("/app/installations/67890/access_tokens")){
+      const permissions=JSON.parse(init.body).permissions;
+      assert.deepEqual(permissions,{actions:"write"});
+      return Response.json({token:"temporary-installation-token"},{status:201});
+    }
+    if(String(input).endsWith("/actions/workflows/delete-library.yml/dispatches")) return new Response(null,{status:204});
+    throw new Error(`Unexpected GitHub request: ${String(input)}`);
+  };
+  try{
+    const response=await handleRequest(new Request("https://bridge.workers.dev/api/library/delete",{
+      method:"POST",headers:{Origin:env.PAGES_ORIGIN,Authorization:`Bearer ${session.token}`,"Content-Type":"application/json"},
+      body:JSON.stringify({video_ids:["jNQXAC9IVRw"]}),
+    }),env);
+    assert.equal(response.status,202);
+    assert.notEqual((await response.json()).error,"repository_delete_unavailable");
+  }finally{globalThis.fetch=originalFetch;}
+});
+
+test("GitHub App permission failure has a precise new error and creates no false deletion", async () => {
+  const generated=await crypto.subtle.generateKey(
+    {name:"RSASSA-PKCS1-v1_5",modulusLength:2048,publicExponent:Uint8Array.of(1,0,1),hash:"SHA-256"},true,["sign","verify"],
+  );
+  const pkcs8=Buffer.from(await crypto.subtle.exportKey("pkcs8",generated.privateKey));
+  const privateKey=createPrivateKey({key:pkcs8,format:"der",type:"pkcs8"}).export({format:"pem",type:"pkcs1"}).toString();
+  const env={...baseEnv,GITHUB_APP_PRIVATE_KEY:privateKey,SUMMARY_DB:memoryLibraryDb()};
+  const session=await createSessionToken("leweex95","74991597",env);
+  const originalFetch=globalThis.fetch;
+  let workflowDispatched=false;
+  globalThis.fetch=async (input)=>{
+    if(String(input).endsWith("/app/installations/67890/access_tokens")) return Response.json({message:"Resource not accessible"},{status:422});
+    if(String(input).endsWith("/actions/workflows/delete-library.yml/dispatches")){workflowDispatched=true;return new Response(null,{status:204});}
+    throw new Error(`Unexpected GitHub request: ${String(input)}`);
+  };
+  try{
+    const response=await handleRequest(new Request("https://bridge.workers.dev/api/library/delete",{
+      method:"POST",headers:{Origin:env.PAGES_ORIGIN,Authorization:`Bearer ${session.token}`,"Content-Type":"application/json"},
+      body:JSON.stringify({video_ids:["jNQXAC9IVRw"]}),
+    }),env);
+    const body=await response.json();
+    assert.equal(response.status,502);
+    assert.equal(body.error,"delete_workflow_unavailable");
+    assert.notEqual(body.error,"repository_delete_unavailable");
+    assert.equal(workflowDispatched,false);
+  }finally{globalThis.fetch=originalFetch;}
+});
+
+test("failed archive deletion workflow keeps the Learning bank record", async () => {
+  const generated=await crypto.subtle.generateKey(
+    {name:"RSASSA-PKCS1-v1_5",modulusLength:2048,publicExponent:Uint8Array.of(1,0,1),hash:"SHA-256"},true,["sign","verify"],
+  );
+  const pkcs8=Buffer.from(await crypto.subtle.exportKey("pkcs8",generated.privateKey));
+  const privateKey=createPrivateKey({key:pkcs8,format:"der",type:"pkcs8"}).export({format:"pem",type:"pkcs1"}).toString();
+  const db=memoryLibraryDb();
+  db.seedVideo("jNQXAC9IVRw",{video_id:"jNQXAC9IVRw",keywords_json:"[]"});
+  const env={...baseEnv,GITHUB_APP_PRIVATE_KEY:privateKey,SUMMARY_DB:db};
+  const session=await createSessionToken("leweex95","74991597",env);
+  const originalFetch=globalThis.fetch;
+  globalThis.fetch=async (input)=>String(input).endsWith("/app/installations/67890/access_tokens")
+    ? Response.json({token:"temporary-installation-token"},{status:201})
+    : Response.json({workflow_runs:[{id:124,status:"completed",conclusion:"failure",display_title:"Learning bank deletion aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]});
+  try{
+    const response=await handleRequest(new Request("https://bridge.workers.dev/api/library/delete/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",{
+      headers:{Origin:env.PAGES_ORIGIN,Authorization:`Bearer ${session.token}`},
+    }),env);
+    assert.equal(response.status,200);
+    assert.equal((await response.json()).error,"repository_delete_failed");
+    assert.notEqual(await db.prepare("SELECT video_id FROM summaries WHERE video_id = ?").bind("jNQXAC9IVRw").first(),null);
+  }finally{globalThis.fetch=originalFetch;}
 });

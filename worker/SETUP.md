@@ -1,6 +1,6 @@
 # Configure the authenticated submission bridge
 
-The Pages site is static and cannot safely hold a credential for the private repository. This Cloudflare Worker verifies the owner's GitHub sign-in, then uses short-lived GitHub App installation tokens server-side to dispatch and cancel only `summarize.yml` in `leweex95/youtubesum`, read the seven explicitly allowlisted prompt templates, and publish/read request-scoped commit-status milestones. The Worker does not accept arbitrary recipients or return job output. The canonical URL is passed to the private workflow but is not retained by the Worker. The GitHub OAuth token used to identify the owner is discarded after the account check.
+The Pages site is static and cannot safely hold a credential for the private repository. This Cloudflare Worker verifies the owner's GitHub sign-in, then uses short-lived GitHub App installation tokens server-side to dispatch and cancel private workflows in `leweex95/youtubesum`, read the explicitly allowlisted prompt templates, and publish/read request-scoped commit-status milestones. Permanent Learning bank deletion runs through a repository workflow whose scoped `GITHUB_TOKEN` commits archive removals; the Worker removes matching D1 rows only after Actions confirms success. The Worker does not accept arbitrary recipients or return job output. The canonical URL is passed to the private workflow but is not retained by the Worker. The GitHub OAuth token used to identify the owner is discarded after the account check.
 
 The Worker source is public in this repository. Keep all private keys and client secrets in Cloudflare Worker secrets. Never add them to GitHub Pages, this repository, browser JavaScript, or Actions logs.
 
@@ -30,7 +30,7 @@ Create an app under the owner's GitHub account in **Settings → Developer setti
 - User authorization callback URL: `<Worker URL>/auth/callback`.
 - Enable the user-authorization flow so the Worker can verify the signed-in owner.
 - Account permissions: **Profile: Read-only**, so the Worker can verify the GitHub numeric user ID and login.
-- Repository permissions: **Actions: Read and write**, **Contents: Read-only**, and **Commit statuses: Read and write**. Runner availability is checked by dispatching a tiny workflow to the self-hosted runner, so the App does not need Repository Administration access. Leave other permissions at their minimum/default; GitHub's required Metadata read permission is fine. Update the App installation after changing permissions.
+- Repository permissions: **Actions: Read and write**, **Contents: Read-only**, and **Commit statuses: Read and write**. The Worker dispatches permanent archive deletion to a private workflow; that workflow uses its own `GITHUB_TOKEN` with Contents write, so the App does not need Contents write. Runner availability is checked by dispatching a tiny workflow to the self-hosted runner, so the App does not need Repository Administration access. Leave other permissions at their minimum/default; GitHub's required Metadata read permission is fine. Update the App installation after changing permissions.
 - Subscribe to no webhook events.
 - Install it only on the private `leweex95/youtubesum` repository.
 

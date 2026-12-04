@@ -170,6 +170,10 @@ export async function handleRequest(request, env) {
   if (url.pathname === "/api/library/resend" && request.method === "POST") return resendLibrary(request, env);
   if (url.pathname === "/api/library/delete" && request.method === "OPTIONS") return preflight(request, env);
   if (url.pathname === "/api/library/delete" && request.method === "POST") return deleteLibrary(request, env);
+  if (url.pathname.startsWith("/api/library/delete/") && request.method === "OPTIONS") return preflight(request, env);
+  if (url.pathname.startsWith("/api/library/delete/") && request.method === "GET") {
+    return getLibraryDeleteStatus(request, env, url.pathname.slice("/api/library/delete/".length));
+  }
 
   if (url.pathname === "/api/library/record" && request.method === "POST") {
     return saveLibraryRecord(request, env);
@@ -1686,76 +1690,98 @@ async function deleteLibrary(request, env) {
   }
   if (!env.SUMMARY_DB) return jsonResponse({ok:false,error:"library_unavailable"},503,request,env);
 
+  const requestId = crypto.randomUUID().replaceAll("-", "");
   let token;
+  await env.SUMMARY_DB.prepare(
+    "INSERT INTO pending_library_deletions (request_id, video_ids_json, created_at) VALUES (?, ?, ?)",
+  ).bind(requestId,JSON.stringify(ids),new Date().toISOString()).run();
   try {
-    token = await createInstallationToken(env, {contents:"write"});
+    // The GitHub App only needs Actions permission here. The private workflow
+    // uses its repository GITHUB_TOKEN (contents:write) for the actual commit.
+    token = await createInstallationToken(env, {actions:"write"});
   } catch {
-    return jsonResponse({ok:false,error:"repository_delete_unavailable"},502,request,env);
+    await env.SUMMARY_DB.prepare("DELETE FROM pending_library_deletions WHERE request_id = ?").bind(requestId).run();
+    return jsonResponse({ok:false,error:"delete_workflow_unavailable"},502,request,env);
   }
-  const deleted = [];
-  const failed = [];
-  for (const id of ids) {
-    try {
-      const path = `${GITHUB_API}/repos/${env.REPOSITORY_OWNER}/${env.REPOSITORY_NAME}/contents/learning-bank/${id}.json.gz`;
-      const archive = await fetch(`${path}?ref=${encodeURIComponent(env.WORKFLOW_REF)}`, {
-        headers:githubHeaders(token), signal:AbortSignal.timeout(12000),
-      });
-      if (archive.status === 404) {
-        deleted.push(id);
-        continue;
-      }
-      if (!archive.ok) {
-        failed.push({video_id:id,error:"archive_read_failed"});
-        continue;
-      }
-      const record = await archive.json().catch(() => ({}));
-      if (typeof record.sha !== "string" || !record.sha) {
-        failed.push({video_id:id,error:"archive_sha_missing"});
-        continue;
-      }
-      const removal = await fetch(path, {
-        method:"DELETE", headers:githubHeaders(token), signal:AbortSignal.timeout(12000),
-        body:JSON.stringify({
-          message:`Permanently delete Learning bank entry ${id}`,
-          sha:record.sha,
-          branch:env.WORKFLOW_REF,
-        }),
-      });
-      if (!removal.ok && removal.status !== 404) {
-        failed.push({video_id:id,error:"repository_delete_failed"});
-        continue;
-      }
-      deleted.push(id);
-    } catch {
-      failed.push({video_id:id,error:"repository_delete_failed"});
-    }
+  const repo = `${env.REPOSITORY_OWNER}/${env.REPOSITORY_NAME}`;
+  const response = await fetch(`${GITHUB_API}/repos/${repo}/actions/workflows/delete-library.yml/dispatches`, {
+    method:"POST", headers:githubHeaders(token),
+    body:JSON.stringify({ref:env.WORKFLOW_REF,inputs:{request_id:requestId,video_ids:JSON.stringify(ids)}}),
+    signal:AbortSignal.timeout(12000),
+  }).catch(() => null);
+  if (!response?.ok) {
+    await env.SUMMARY_DB.prepare("DELETE FROM pending_library_deletions WHERE request_id = ?").bind(requestId).run();
+    return jsonResponse({ok:false,error:"delete_workflow_dispatch_failed"},502,request,env);
   }
+  return jsonResponse({
+    ok:true,state:"queued",request_id:requestId,
+    actions_url:`https://github.com/${repo}/actions/workflows/delete-library.yml`,
+  },202,request,env);
+}
 
-  if (deleted.length) {
-    try {
-      const placeholders = deleted.map(() => "?").join(",");
-      const remaining = await env.SUMMARY_DB.prepare(
-        `SELECT keywords_json FROM summaries WHERE video_id NOT IN (${placeholders})`,
-      ).bind(...deleted).all();
-      const vocabulary = new Map();
-      for (const row of remaining.results || []) {
-        for (const keyword of parseJsonArray(row.keywords_json)) {
-          const item = normalizeKeywords([keyword])[0];
-          if (item && !vocabulary.has(item.normalized)) vocabulary.set(item.normalized,item.keyword);
-        }
-      }
-      const statements = [
-        env.SUMMARY_DB.prepare(`DELETE FROM summaries WHERE video_id IN (${placeholders})`).bind(...deleted),
-        env.SUMMARY_DB.prepare("DELETE FROM library_keywords"),
-        ...[...vocabulary].map(([normalized,keyword]) => env.SUMMARY_DB.prepare(
-          "INSERT OR IGNORE INTO library_keywords (normalized, keyword) VALUES (?, ?)",
-        ).bind(normalized,keyword)),
-      ];
-      await env.SUMMARY_DB.batch(statements);
-    } catch {
-      return jsonResponse({ok:false,error:"database_delete_failed",deleted:[],failed:[...failed,...deleted.map(video_id => ({video_id,error:"database_delete_failed"}))]},502,request,env);
+async function getLibraryDeleteStatus(request, env, requestId) {
+  if (!isAllowedPagesOrigin(request, env) || !await hasOwnerSession(request, env)) {
+    return jsonResponse({ok:false,error:"unauthorized"},401,request,env);
+  }
+  if (!/^[a-f0-9]{32}$/.test(requestId || "")) return jsonResponse({ok:false,error:"invalid_request"},400,request,env);
+  if (!env.SUMMARY_DB) return jsonResponse({ok:false,error:"library_unavailable"},503,request,env);
+  let run;
+  try {
+    const token = await createInstallationToken(env,{actions:"read"});
+    const repo = `${env.REPOSITORY_OWNER}/${env.REPOSITORY_NAME}`;
+    const url = new URL(`${GITHUB_API}/repos/${repo}/actions/workflows/delete-library.yml/runs`);
+    url.searchParams.set("event","workflow_dispatch");
+    url.searchParams.set("branch",env.WORKFLOW_REF);
+    url.searchParams.set("per_page","50");
+    const response = await fetch(url,{headers:githubHeaders(token),signal:AbortSignal.timeout(10000)});
+    if (!response.ok) throw new Error("delete_workflow_status_unavailable");
+    const result = await response.json().catch(() => ({}));
+    run = (result.workflow_runs || []).find((item) => item.display_title === `Learning bank deletion ${requestId}`);
+  } catch {
+    return jsonResponse({ok:false,error:"delete_workflow_status_unavailable"},503,request,env);
+  }
+  if (!run) return jsonResponse({ok:true,state:"queued"},200,request,env);
+  const actionsUrl = `https://github.com/${env.REPOSITORY_OWNER}/${env.REPOSITORY_NAME}/actions/runs/${run.id}`;
+  if (run.status !== "completed") return jsonResponse({ok:true,state:run.status === "in_progress" ? "in_progress" : "queued",actions_url:actionsUrl},200,request,env);
+  if (run.conclusion !== "success") {
+    await env.SUMMARY_DB.prepare("DELETE FROM pending_library_deletions WHERE request_id = ?").bind(requestId).run().catch(() => {});
+    return jsonResponse({ok:false,state:"failed",error:"repository_delete_failed",actions_url:actionsUrl},200,request,env);
+  }
+  try {
+    const pending = await env.SUMMARY_DB.prepare(
+      "SELECT video_ids_json FROM pending_library_deletions WHERE request_id = ?",
+    ).bind(requestId).first();
+    if (pending?.video_ids_json) {
+      await removeLibraryRows(env,JSON.parse(pending.video_ids_json));
+      await env.SUMMARY_DB.prepare("DELETE FROM pending_library_deletions WHERE request_id = ?").bind(requestId).run();
+    }
+  } catch {
+    return jsonResponse({ok:false,state:"failed",error:"library_index_update_failed",actions_url:actionsUrl},503,request,env);
+  }
+  return jsonResponse({ok:true,state:"completed",actions_url:actionsUrl},200,request,env);
+}
+
+async function removeLibraryRows(env, ids) {
+  if (!Array.isArray(ids) || !ids.length || ids.length > 20 || ids.some((id) => !/^[A-Za-z0-9_-]{11}$/.test(id))) {
+    throw new Error("invalid_delete_ids");
+  }
+  const placeholders = ids.map(() => "?").join(",");
+  const remaining = await env.SUMMARY_DB.prepare(
+    `SELECT keywords_json FROM summaries WHERE video_id NOT IN (${placeholders})`,
+  ).bind(...ids).all();
+  const vocabulary = new Map();
+  for (const row of remaining.results || []) {
+    for (const keyword of parseJsonArray(row.keywords_json)) {
+      const item = normalizeKeywords([keyword])[0];
+      if (item && !vocabulary.has(item.normalized)) vocabulary.set(item.normalized,item.keyword);
     }
   }
-  const status = failed.length ? 207 : 200;
-  return jsonResponse({ok:failed.length === 0,deleted,failed},status,request,env);
+  const statements = [
+    env.SUMMARY_DB.prepare(`DELETE FROM summaries WHERE video_id IN (${placeholders})`).bind(...ids),
+    env.SUMMARY_DB.prepare("DELETE FROM library_keywords"),
+    ...[...vocabulary].map(([normalized,keyword]) => env.SUMMARY_DB.prepare(
+      "INSERT OR IGNORE INTO library_keywords (normalized, keyword) VALUES (?, ?)",
+    ).bind(normalized,keyword)),
+  ];
+  await env.SUMMARY_DB.batch(statements);
 }
