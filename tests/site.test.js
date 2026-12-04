@@ -62,6 +62,8 @@ test("Learning bank refreshes on demand and confirms permanent repository deleti
   assert.match(html, /This permanently removes the selected videos, transcripts, summaries, and narration files from the private repository and the Learning bank\./);
   assert.match(html, /id="confirm-library-delete"[^>]*>Delete permanently/);
   assert.match(script, /api\/library\/delete/);
+  assert.match(script, /delete_workflow_unavailable/);
+  assert.match(script, /not available on the repository’s default branch yet/);
   assert.match(script, /refresh=1/);
   assert.match(script, /Date\.now\(\) - libraryLoadedAt > 45_000/);
   assert.match(css, /\.library-header-actions \{ display: flex;/);
