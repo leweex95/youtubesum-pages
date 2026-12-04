@@ -46,10 +46,30 @@
         <button id="library-tab" class="tab-button" type="button" role="tab" aria-selected="false" aria-controls="library-panel" tabindex="-1" disabled title="Sign in to browse past summaries and resend them by email.">My learning bank <svg class="tab-lock" aria-hidden="true" viewBox="0 0 16 16"><path d="M4.5 7V5a3.5 3.5 0 0 1 7 0v2M3 7h10v7H3z"/></svg></button>
       </nav>
       <section id="library-panel" role="tabpanel" aria-labelledby="library-tab" hidden>
-        <h2>My learning bank</h2>
-        <button id="resend-library" type="button" disabled>Resend via email</button>
+        <header class="library-header">
+          <div><h2>My learning bank</h2><p>Search your saved videos, filter by topic, or open one to revisit its transcript and notes.</p></div>
+          <button id="resend-library" type="button" disabled>Resend via email</button>
+        </header>
         <p id="library-feedback" role="status"></p>
-        <div id="library-items"></div>
+        <div class="library-controls">
+          <label for="library-search">Search videos <input id="library-search" type="search" placeholder="Title, channel, language, or keyword"></label>
+          <label for="library-keyword-filter">Filter by keyword <select id="library-keyword-filter"><option value="">All keywords</option></select></label>
+        </div>
+        <div class="library-table-wrap">
+          <table id="library-table">
+            <thead><tr>
+              <th scope="col" aria-label="Select"></th>
+              <th scope="col" aria-sort="none"><button type="button" data-library-sort="title">Video</button></th>
+              <th scope="col" aria-sort="none"><button type="button" data-library-sort="channel">Channel</button></th>
+              <th scope="col" aria-sort="none"><button type="button" data-library-sort="video_language">Video language</button></th>
+              <th scope="col" aria-sort="none"><button type="button" data-library-sort="upload_datetime">Uploaded</button></th>
+              <th scope="col" aria-sort="none"><button type="button" data-library-sort="duration_seconds">Duration</button></th>
+              <th scope="col" aria-sort="none"><button type="button" data-library-sort="summarized_at">Summarized</button></th>
+              <th scope="col" aria-sort="none"><button type="button" data-library-sort="keywords">Keywords</button></th>
+            </tr></thead>
+            <tbody id="library-items"></tbody>
+          </table>
+        </div>
         <button id="library-more" type="button" hidden>Load more</button>
       </section>
 
@@ -163,7 +183,19 @@
 
       </section>
     </main>
-    <script src="app.js?v=20261203-caption-layout3" defer></script>
+    <script src="app.js?v=20261204-learning-bank1" defer></script>
+  <dialog id="library-detail" class="library-detail-dialog" aria-labelledby="library-detail-title">
+    <article class="library-detail-card">
+      <header class="library-detail-header">
+        <div><p class="library-eyebrow">VIDEO NOTES</p><h2 id="library-detail-title"></h2><a id="library-watch-link" target="_blank" rel="noopener noreferrer">Watch on YouTube ↗</a></div>
+        <button id="close-library-detail" class="library-detail-close" type="button" aria-label="Close video details">×</button>
+      </header>
+      <div class="library-detail-layout">
+        <section class="library-transcript-column" aria-labelledby="library-transcript-heading"><h3 id="library-transcript-heading">Full transcript</h3><p id="library-transcript-language" class="library-subline"></p><pre id="library-transcript"></pre></section>
+        <section class="library-notes-column" aria-labelledby="library-summary-heading"><h3 id="library-summary-heading">Summary and metadata</h3><dl id="library-metadata" class="library-metadata"></dl><div id="library-detail-keywords" class="library-detail-keywords"></div><div id="library-summaries" class="library-summaries"></div></section>
+      </div>
+    </article>
+  </dialog>
   <dialog id="prompt-panel" aria-labelledby="prompt-panel-title">
     <header class="prompt-panel-head">
       <div><p class="prompt-eyebrow">PROMPT SETTINGS</p><h2 id="prompt-panel-title">Summary prompts</h2></div>

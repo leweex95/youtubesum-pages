@@ -59,6 +59,9 @@ function memoryLibraryDb() {
           videos.set(values[0], {
             video_id: values[0], title: values[1], video_url: values[2], summarized_at: values[3],
             output_language: values[4], summaries_json: values[5], keywords_json: values[6], updated_at: values[7],
+            channel_name: values[8], video_language: values[9], upload_date: values[10], upload_datetime: values[11],
+            duration_seconds: values[12], transcript_language: values[13], transcript_type: values[14],
+            transcript_is_auto_translated: values[15], summary_formats_json: values[16], transcript: values[17],
           });
         } else if (statement.sql.startsWith("INSERT OR IGNORE INTO library_keywords")) {
           if (!keywords.has(values[0])) keywords.set(values[0], { normalized: values[0], keyword: values[1] });
@@ -884,6 +887,17 @@ test("Learning bank imports legacy private GitHub archives before listing D1", a
     video_id: "H-XChPzuhX4",
     output_language: "hu",
     keywords: ["history"],
+    channel: "Archive channel",
+    video_language: "hu",
+    upload_date: "2024-01-02",
+    upload_datetime: "2024-01-02T03:04:05Z",
+    duration_seconds: 300,
+    transcript_language: "hu",
+    transcript_type: "manual",
+    transcript_is_auto_translated: false,
+    summary_formats: ["concise"],
+    transcript: "Full transcript text.",
+    summarized_at: "2026-12-03T20:00:00Z",
     summaries: { concise: "Archived summary." },
     audio_opus: { concise: "YXVkaW8=" },
   };
@@ -917,6 +931,16 @@ test("Learning bank imports legacy private GitHub archives before listing D1", a
     assert.equal(result.total, 1);
     assert.equal(result.items[0].video_id, "H-XChPzuhX4");
     assert.equal(result.items[0].title, "Archived video");
+    assert.equal(result.items[0].channel, "Archive channel");
+    assert.equal(result.items[0].video_language, "hu");
+    assert.equal(result.items[0].upload_datetime, "2024-01-02T03:04:05Z");
+    const detailResponse = await handleRequest(new Request("https://bridge.workers.dev/api/library/video/H-XChPzuhX4", {
+      headers: { Origin: env.PAGES_ORIGIN, Authorization: `Bearer ${session.token}` },
+    }), env);
+    const detail = await detailResponse.json();
+    assert.equal(detail.item.transcript, "Full transcript text.");
+    assert.equal(detail.item.transcript_language, "hu");
+    assert.deepEqual(detail.item.summaries, { concise: "Archived summary." });
     assert.ok(calls.some(({ url }) => url.includes("/contents/learning-bank/H-XChPzuhX4.json.gz?ref=main")));
 
     globalThis.fetch = async (input) => String(input).endsWith("/app/installations/67890/access_tokens")
