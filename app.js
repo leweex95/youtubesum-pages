@@ -825,28 +825,172 @@
   });
   signInButton.addEventListener("click", startSignIn);
   const selectedHistory = new Set();
-  let libraryOffset = 0;
+  let libraryItems = [];
+  let librarySort = "summarized_at";
+  let librarySortDirection = "desc";
   const libraryPanel = document.getElementById("library-panel");
   const libraryFeedback = document.getElementById("library-feedback");
   const resendLibrary = document.getElementById("resend-library");
+  const libraryRows = document.getElementById("library-items");
+  const librarySearch = document.getElementById("library-search");
+  const libraryKeywordFilter = document.getElementById("library-keyword-filter");
+  const libraryDetail = document.getElementById("library-detail");
+
+  function displayDate(value) {
+    if (!value) return "—";
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat(undefined, {
+      year: "numeric", month: "short", day: "numeric", timeZone:"UTC", ...(value.includes("T") ? {hour:"2-digit",minute:"2-digit",timeZoneName:"short"} : {}),
+    }).format(date);
+  }
+  function displayDuration(seconds) {
+    if (!Number.isFinite(seconds)) return "—";
+    const minutes = Math.floor(seconds / 60);
+    const remainder = Math.floor(seconds % 60);
+    return minutes >= 60 ? `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2,"0")}m` : `${minutes}m ${String(remainder).padStart(2,"0")}s`;
+  }
+  function libraryValue(item, field) {
+    if (field === "keywords") return (item.keywords || []).join(", ");
+    if (field === "upload_datetime") return item.upload_datetime || item.upload_date || "";
+    return item[field] ?? "";
+  }
+  function renderLibrary() {
+    const query = librarySearch.value.trim().toLocaleLowerCase();
+    const keyword = libraryKeywordFilter.value;
+    const visible = libraryItems.filter((item) => {
+      if (keyword && !(item.keywords || []).some((value) => value === keyword)) return false;
+      if (!query) return true;
+      return [item.title,item.channel,item.video_language,item.transcript_language,...(item.keywords || [])]
+        .some((value) => String(value || "").toLocaleLowerCase().includes(query));
+    }).sort((left,right) => {
+      const a = libraryValue(left, librarySort); const b = libraryValue(right, librarySort);
+      if (a === "" || a == null) return b === "" || b == null ? 0 : 1;
+      if (b === "" || b == null) return -1;
+      const comparison = typeof a === "number" && typeof b === "number" ? a - b : String(a).localeCompare(String(b), undefined, {numeric:true,sensitivity:"base"});
+      return comparison * (librarySortDirection === "asc" ? 1 : -1);
+    });
+    libraryRows.replaceChildren();
+    for (const item of visible) {
+      const row = document.createElement("tr");
+      row.tabIndex = 0;
+      row.setAttribute("aria-label", `Open ${item.title}`);
+      row.addEventListener("click", (event) => {
+        if (event.target.closest("input,button")) return;
+        openLibraryDetail(item.video_id);
+      });
+      row.addEventListener("keydown", (event) => {
+        if ((event.key === "Enter" || event.key === " ") && !event.target.closest("input,button")) {
+          event.preventDefault(); openLibraryDetail(item.video_id);
+        }
+      });
+      const selectCell = document.createElement("td");
+      const check = document.createElement("input"); check.type = "checkbox";
+      check.checked = selectedHistory.has(item.video_id);
+      check.setAttribute("aria-label", `Select ${item.title} for resend`);
+      check.addEventListener("change", () => {
+        if (check.checked) selectedHistory.add(item.video_id); else selectedHistory.delete(item.video_id);
+        resendLibrary.disabled = !selectedHistory.size;
+      });
+      selectCell.append(check); row.append(selectCell);
+      const titleCell = document.createElement("td");
+      const open = document.createElement("button"); open.type = "button"; open.className = "library-title-button"; open.textContent = item.title;
+      open.addEventListener("click", () => openLibraryDetail(item.video_id)); titleCell.append(open); row.append(titleCell);
+      for (const value of [item.channel || "—",item.video_language || "—",displayDate(item.upload_datetime || item.upload_date),displayDuration(item.duration_seconds),displayDate(item.summarized_at)]) {
+        const cell = document.createElement("td"); cell.textContent = value; row.append(cell);
+      }
+      const keywordsCell = document.createElement("td");
+      for (const value of item.keywords || []) { const chip = document.createElement("span"); chip.className = "library-keyword-chip"; chip.textContent = value; keywordsCell.append(chip); }
+      if (!(item.keywords || []).length) keywordsCell.textContent = "—";
+      row.append(keywordsCell); libraryRows.append(row);
+    }
+    libraryFeedback.textContent = !libraryItems.length ? "No summaries have been archived yet."
+      : visible.length ? `${visible.length} of ${libraryItems.length} saved videos`
+      : "No videos match these filters.";
+    for (const button of document.querySelectorAll("#library-table [data-library-sort]")) {
+      const header = button.closest("th");
+      if (!header) continue;
+      header.setAttribute("aria-sort", button.dataset.librarySort === librarySort ? (librarySortDirection === "asc" ? "ascending" : "descending") : "none");
+    }
+  }
+  async function loadLibraryKeywords() {
+    const response = await backendFetch(`${bridgeOrigin}/api/library/keywords`, {headers:{Authorization:`Bearer ${sessionToken}`},cache:"no-store"});
+    const result = await response.json();
+    if (!response.ok || !result.ok) throw new Error(result.error || "library_keywords_unavailable");
+    libraryKeywordFilter.replaceChildren(new Option("All keywords", ""));
+    for (const keyword of result.keywords || []) libraryKeywordFilter.add(new Option(keyword, keyword));
+  }
+  async function openLibraryDetail(videoId) {
+    const title = document.getElementById("library-detail-title");
+    title.textContent = "Loading video…";
+    document.getElementById("library-transcript").textContent = "";
+    document.getElementById("library-metadata").replaceChildren();
+    document.getElementById("library-summaries").replaceChildren();
+    document.getElementById("library-detail-keywords").replaceChildren();
+    libraryDetail.showModal();
+    try {
+      const response = await backendFetch(`${bridgeOrigin}/api/library/video/${encodeURIComponent(videoId)}`, {headers:{Authorization:`Bearer ${sessionToken}`},cache:"no-store"});
+      const result = await response.json();
+      if (!response.ok || !result.ok) throw new Error(result.error || "library_video_unavailable");
+      const item = result.item;
+      title.textContent = item.title;
+      const watch = document.getElementById("library-watch-link"); watch.href = item.url;
+      const transcript = document.getElementById("library-transcript");
+      transcript.textContent = item.transcript || "A transcript was not archived for this older video.";
+      document.getElementById("library-transcript-language").textContent = item.transcript_language ? `Transcript language: ${item.transcript_language}${item.transcript_is_auto_translated ? " · auto-translated" : ""}` : "";
+      const metadata = [
+        ["Channel",item.channel], ["Video language",item.video_language], ["Uploaded",displayDate(item.upload_datetime || item.upload_date)],
+        ["Duration",displayDuration(item.duration_seconds)], ["Transcript language",item.transcript_language],
+        ["Caption source",item.transcript_type ? `${item.transcript_type}${item.transcript_is_auto_translated ? " · auto-translated" : ""}` : ""],
+        ["Output language",item.output_language], ["Summary formats",(item.summary_formats || Object.keys(item.summaries || {})).join(", ")], ["Summarized",displayDate(item.summarized_at)],
+      ];
+      const list = document.getElementById("library-metadata");
+      for (const [label,value] of metadata) if (value) { const term = document.createElement("dt"); term.textContent = label; const detail = document.createElement("dd"); detail.textContent = value; list.append(term,detail); }
+      const tags = document.getElementById("library-detail-keywords");
+      for (const value of item.keywords || []) { const chip = document.createElement("span"); chip.className = "library-keyword-chip"; chip.textContent = value; tags.append(chip); }
+      const summaries = document.getElementById("library-summaries");
+      for (const [format,text] of Object.entries(item.summaries || {})) {
+        const section = document.createElement("details"); if (!summaries.children.length) section.open = true;
+        const heading = document.createElement("summary"); heading.textContent = format.replaceAll("_"," ").replace(/\b\w/g,letter => letter.toLocaleUpperCase());
+        const content = document.createElement("p"); content.className = "library-summary-text"; content.textContent = text;
+        section.append(heading,content); summaries.append(section);
+      }
+    } catch {
+      title.textContent = "Could not load this video";
+      document.getElementById("library-transcript").textContent = "Reopen the Learning bank and try again.";
+    }
+  }
+  document.getElementById("close-library-detail").addEventListener("click", () => libraryDetail.close());
+  librarySearch.addEventListener("input", renderLibrary);
+  libraryKeywordFilter.addEventListener("change", renderLibrary);
+  for (const button of document.querySelectorAll("[data-library-sort]")) {
+    const header = button.closest("th"); header.dataset.sortField = button.dataset.librarySort;
+    button.addEventListener("click", () => {
+      if (librarySort === button.dataset.librarySort) librarySortDirection = librarySortDirection === "asc" ? "desc" : "asc";
+      else { librarySort = button.dataset.librarySort; librarySortDirection = "asc"; }
+      for (const sortButton of document.querySelectorAll("#library-table [data-library-sort]")) {
+        const sortHeader = sortButton.closest("th");
+        if (sortHeader) sortHeader.setAttribute("aria-sort", sortButton.dataset.librarySort === librarySort ? (librarySortDirection === "asc" ? "ascending" : "descending") : "none");
+      }
+      renderLibrary();
+    });
+  }
   async function loadLibrary(reset = false) {
     if (!ensureSession()) return;
-    if (reset) { libraryOffset = 0; selectedHistory.clear(); document.getElementById("library-items").replaceChildren(); resendLibrary.disabled = true; }
+    if (reset) { libraryItems = []; selectedHistory.clear(); libraryRows.replaceChildren(); resendLibrary.disabled = true; }
     libraryFeedback.textContent = "Loading…";
     try {
-      const response = await backendFetch(`${bridgeOrigin}/api/library?offset=${libraryOffset}`, {headers:{Authorization:`Bearer ${sessionToken}`},cache:"no-store"});
-      const result = await response.json();
-      if (!response.ok || !result.ok) throw new Error(result.error || "library_unavailable");
-      for (const item of result.items) {
-        const row = document.createElement("label");
-        const check = document.createElement("input"); check.type = "checkbox";
-        check.addEventListener("change", () => { if (check.checked) selectedHistory.add(item.video_id); else selectedHistory.delete(item.video_id); resendLibrary.disabled = !selectedHistory.size; });
-        row.append(check, document.createTextNode(`${item.title} · ${item.summarized_at} · ${(item.keywords || []).join(", ")}`));
-        document.getElementById("library-items").append(row);
+      let offset = reset ? 0 : libraryItems.length;
+      let nextOffset = offset;
+      while (nextOffset !== null) {
+        const response = await backendFetch(`${bridgeOrigin}/api/library?offset=${nextOffset}&limit=100`, {headers:{Authorization:`Bearer ${sessionToken}`},cache:"no-store"});
+        const result = await response.json();
+        if (!response.ok || !result.ok) throw new Error(result.error || "library_unavailable");
+        libraryItems.push(...result.items);
+        nextOffset = result.next_offset;
       }
-      libraryOffset = result.next_offset;
-      document.getElementById("library-more").hidden = libraryOffset === null;
-      libraryFeedback.textContent = result.total ? `${result.total} saved videos` : "No summaries have been archived yet.";
+      try { await loadLibraryKeywords(); } catch { /* The videos remain usable if keyword options cannot load. */ }
+      renderLibrary();
+      document.getElementById("library-more").hidden = true;
     } catch (error) {
       libraryFeedback.textContent = error.message === "library_archive_sync_unavailable"
         ? "Could not check the saved summaries in the private repository. The bank may be incomplete; reopen this tab to retry."
