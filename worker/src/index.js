@@ -786,7 +786,7 @@ async function getLibrary(request, env) {
   }
   const [rows, count] = await Promise.all([
     env.SUMMARY_DB.prepare(
-      "SELECT video_id, title, video_url, summarized_at, output_language, keywords_json, channel_name, video_language, upload_date, upload_datetime, duration_seconds, transcript_language, summary_formats_json FROM summaries ORDER BY summarized_at DESC LIMIT ? OFFSET ?",
+      "SELECT video_id, title, video_url, summarized_at, output_language, keywords_json, channel_name, channel_url, video_language, upload_date, upload_datetime, duration_seconds, transcript_language, summary_formats_json FROM summaries ORDER BY summarized_at DESC LIMIT ? OFFSET ?",
     ).bind(limit, offset).all(),
     env.SUMMARY_DB.prepare("SELECT COUNT(*) AS total FROM summaries").first(),
   ]);
@@ -798,6 +798,7 @@ async function getLibrary(request, env) {
     output_language: row.output_language,
     keywords: parseJsonArray(row.keywords_json),
     channel: row.channel_name,
+    channel_url: row.channel_url,
     video_language: row.video_language,
     upload_date: row.upload_date,
     upload_datetime: row.upload_datetime,
@@ -875,6 +876,7 @@ async function importMissingLibraryArchives(request, env) {
       summaries: record.summaries,
       keywords: Array.isArray(record.keywords) ? record.keywords : [],
       channel: record.channel || null,
+      channel_url: record.channel_url || null,
       video_language: record.video_language || null,
       upload_date: record.upload_date || null,
       upload_datetime: record.upload_datetime || null,
@@ -884,6 +886,7 @@ async function importMissingLibraryArchives(request, env) {
       transcript_is_auto_translated: record.transcript_is_auto_translated === true,
       summary_formats: Array.isArray(record.summary_formats) ? record.summary_formats : Object.keys(record.summaries || {}),
       transcript: typeof record.transcript === "string" ? record.transcript : "",
+      reproducibility: record.reproducibility && typeof record.reproducibility === "object" ? record.reproducibility : {},
       summarized_at: record.summarized_at || null,
     }, request, env);
     if (!saved.ok) throw new Error("archive_record_invalid");
@@ -911,7 +914,7 @@ async function getLibraryVideo(request, env, videoId) {
   }
   if (!env.SUMMARY_DB) return jsonResponse({ ok: false, error: "library_unavailable" }, 503, request, env);
   const row = await env.SUMMARY_DB.prepare(
-    "SELECT video_id, title, video_url, summarized_at, output_language, summaries_json, keywords_json, channel_name, video_language, upload_date, upload_datetime, duration_seconds, transcript_language, transcript_type, transcript_is_auto_translated, summary_formats_json, transcript FROM summaries WHERE video_id = ?",
+    "SELECT video_id, title, video_url, summarized_at, output_language, summaries_json, keywords_json, channel_name, channel_url, video_language, upload_date, upload_datetime, duration_seconds, transcript_language, transcript_type, transcript_is_auto_translated, summary_formats_json, transcript, reproducibility_json FROM summaries WHERE video_id = ?",
   ).bind(videoId).first();
   if (!row) return jsonResponse({ ok: false, error: "not_found" }, 404, request, env);
   return jsonResponse({
@@ -925,6 +928,7 @@ async function getLibraryVideo(request, env, videoId) {
       summaries: parseJsonObject(row.summaries_json),
       keywords: parseJsonArray(row.keywords_json),
       channel: row.channel_name,
+      channel_url: row.channel_url,
       video_language: row.video_language,
       upload_date: row.upload_date,
       upload_datetime: row.upload_datetime,
@@ -934,6 +938,7 @@ async function getLibraryVideo(request, env, videoId) {
       transcript_is_auto_translated: Boolean(row.transcript_is_auto_translated),
       summary_formats: parseJsonArray(row.summary_formats_json),
       transcript: row.transcript || "",
+      reproducibility: parseJsonObject(row.reproducibility_json),
     },
   }, 200, request, env);
 }
@@ -1023,6 +1028,19 @@ async function syncLibraryRecord(request, env) {
       output_language: record.output_language || body.output_language || "en",
       summaries: record.summaries,
       keywords: Array.isArray(record.keywords) ? record.keywords : [],
+      channel: record.channel || null,
+      channel_url: record.channel_url || null,
+      video_language: record.video_language || null,
+      upload_date: record.upload_date || null,
+      upload_datetime: record.upload_datetime || null,
+      duration_seconds: record.duration_seconds ?? null,
+      transcript_language: record.transcript_language || null,
+      transcript_type: record.transcript_type || null,
+      transcript_is_auto_translated: record.transcript_is_auto_translated === true,
+      summary_formats: Array.isArray(record.summary_formats) ? record.summary_formats : Object.keys(record.summaries || {}),
+      transcript: typeof record.transcript === "string" ? record.transcript : "",
+      summarized_at: record.summarized_at || null,
+      reproducibility: record.reproducibility && typeof record.reproducibility === "object" ? record.reproducibility : {},
     }, request, env);
     if (!saved.ok) {
       await writeLibrarySyncStatus(run, body.request_id, "library_sync_failed", appToken, env).catch(() => {});
@@ -1070,7 +1088,7 @@ async function persistLibraryRecord(body, request, env) {
     return jsonResponse({ ok: false, error: "invalid_record" }, 400, request, env);
   }
   const videoId = new URL(canonicalUrl).searchParams.get("v");
-  const metadataStrings = ["channel", "video_language", "upload_date", "upload_datetime", "transcript_language", "transcript_type"];
+  const metadataStrings = ["channel", "channel_url", "video_language", "upload_date", "upload_datetime", "transcript_language", "transcript_type"];
   const summaryFormats = body.summary_formats ?? Object.keys(body.summaries || {});
   if (body.video_id !== videoId || typeof body.title !== "string" || !body.title.trim() || body.title.length > 1000 ||
       typeof body.output_language !== "string" || !/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(body.output_language) ||
@@ -1089,6 +1107,10 @@ async function persistLibraryRecord(body, request, env) {
       (body.transcript != null && (typeof body.transcript !== "string" || body.transcript.length > 500_000))) {
     return jsonResponse({ ok: false, error: "invalid_record" }, 400, request, env);
   }
+  const reproducibility = body.reproducibility == null ? {} : body.reproducibility;
+  if (!reproducibility || typeof reproducibility !== "object" || Array.isArray(reproducibility) || JSON.stringify(reproducibility).length > 100_000) {
+    return jsonResponse({ ok: false, error: "invalid_record" }, 400, request, env);
+  }
   const keywordRecords = normalizeKeywords(body.keywords);
   const keywords = keywordRecords.map((item) => item.keyword);
   const summarizedAt = typeof body.summarized_at === "string" && Number.isFinite(Date.parse(body.summarized_at))
@@ -1096,11 +1118,11 @@ async function persistLibraryRecord(body, request, env) {
   const now = new Date().toISOString();
   const statements = [
     env.SUMMARY_DB.prepare(
-      "INSERT INTO summaries (video_id, title, video_url, summarized_at, output_language, summaries_json, keywords_json, updated_at, channel_name, video_language, upload_date, upload_datetime, duration_seconds, transcript_language, transcript_type, transcript_is_auto_translated, summary_formats_json, transcript) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(video_id) DO UPDATE SET title=excluded.title, video_url=excluded.video_url, summarized_at=excluded.summarized_at, output_language=excluded.output_language, summaries_json=excluded.summaries_json, keywords_json=excluded.keywords_json, updated_at=excluded.updated_at, channel_name=excluded.channel_name, video_language=excluded.video_language, upload_date=excluded.upload_date, upload_datetime=excluded.upload_datetime, duration_seconds=excluded.duration_seconds, transcript_language=excluded.transcript_language, transcript_type=excluded.transcript_type, transcript_is_auto_translated=excluded.transcript_is_auto_translated, summary_formats_json=excluded.summary_formats_json, transcript=excluded.transcript",
+      "INSERT INTO summaries (video_id, title, video_url, summarized_at, output_language, summaries_json, keywords_json, updated_at, channel_name, video_language, upload_date, upload_datetime, duration_seconds, transcript_language, transcript_type, transcript_is_auto_translated, summary_formats_json, transcript, channel_url, reproducibility_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(video_id) DO UPDATE SET title=excluded.title, video_url=excluded.video_url, summarized_at=excluded.summarized_at, output_language=excluded.output_language, summaries_json=excluded.summaries_json, keywords_json=excluded.keywords_json, updated_at=excluded.updated_at, channel_name=excluded.channel_name, video_language=excluded.video_language, upload_date=excluded.upload_date, upload_datetime=excluded.upload_datetime, duration_seconds=excluded.duration_seconds, transcript_language=excluded.transcript_language, transcript_type=excluded.transcript_type, transcript_is_auto_translated=excluded.transcript_is_auto_translated, summary_formats_json=excluded.summary_formats_json, transcript=excluded.transcript, channel_url=excluded.channel_url, reproducibility_json=excluded.reproducibility_json",
     ).bind(videoId, body.title.trim(), canonicalUrl, summarizedAt, body.output_language, JSON.stringify(body.summaries), JSON.stringify(keywords), now,
       body.channel || null, body.video_language || null, body.upload_date || null, body.upload_datetime || null,
       body.duration_seconds ?? null, body.transcript_language || null, body.transcript_type || null,
-      body.transcript_is_auto_translated ? 1 : 0, JSON.stringify(summaryFormats), body.transcript || ""),
+      body.transcript_is_auto_translated ? 1 : 0, JSON.stringify(summaryFormats), body.transcript || "", body.channel_url || null, JSON.stringify(reproducibility)),
     ...keywordRecords.map(({ keyword, normalized }) => env.SUMMARY_DB.prepare(
       "INSERT OR IGNORE INTO library_keywords (normalized, keyword) VALUES (?, ?)",
     ).bind(normalized, keyword)),

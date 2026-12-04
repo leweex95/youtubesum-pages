@@ -57,12 +57,13 @@
         <p id="library-feedback" role="status"></p>
         <div class="library-controls">
           <label for="library-search">Search videos <input id="library-search" type="search" placeholder="Title, channel, language, or keyword"></label>
-          <label for="library-keyword-filter">Filter by keyword <select id="library-keyword-filter"><option value="">All keywords</option></select></label>
+          <div class="library-keyword-control"><span>Filter by keyword</span><button id="library-keyword-toggle" type="button" aria-expanded="false" aria-controls="library-keyword-options">All keywords</button><div id="library-keyword-options" class="library-keyword-options" hidden></div></div>
         </div>
         <div class="library-table-wrap">
           <table id="library-table">
             <thead><tr>
               <th scope="col" aria-label="Select"></th>
+              <th scope="col" aria-label="Thumbnail"></th>
               <th scope="col" aria-sort="none"><button type="button" data-library-sort="title">Video</button></th>
               <th scope="col" aria-sort="none"><button type="button" data-library-sort="channel">Channel</button></th>
               <th scope="col" aria-sort="none"><button type="button" data-library-sort="video_language">Video language</button></th>
@@ -194,10 +195,15 @@
         <div><p class="library-eyebrow">VIDEO NOTES</p><h2 id="library-detail-title"></h2><a id="library-watch-link" target="_blank" rel="noopener noreferrer">Watch on YouTube ↗</a></div>
         <button id="close-library-detail" class="library-detail-close" type="button" aria-label="Close video details">×</button>
       </header>
-      <div class="library-detail-layout">
+      <div class="library-detail-tabs" role="tablist" aria-label="Video details">
+        <button id="library-notes-tab" type="button" role="tab" aria-selected="true" aria-controls="library-notes-panel">Video notes</button>
+        <button id="library-trace-tab" type="button" role="tab" aria-selected="false" aria-controls="library-trace-panel" tabindex="-1">Run reproducibility</button>
+      </div>
+      <div id="library-notes-panel" class="library-detail-layout" role="tabpanel" aria-labelledby="library-notes-tab">
         <section class="library-transcript-column" aria-labelledby="library-transcript-heading"><h3 id="library-transcript-heading">Full transcript</h3><p id="library-transcript-language" class="library-subline"></p><pre id="library-transcript"></pre></section>
         <section class="library-notes-column" aria-labelledby="library-summary-heading"><h3 id="library-summary-heading">Summary and metadata</h3><dl id="library-metadata" class="library-metadata"></dl><div id="library-detail-keywords" class="library-detail-keywords"></div><div id="library-summaries" class="library-summaries"></div></section>
       </div>
+      <section id="library-trace-panel" class="library-trace-panel" role="tabpanel" aria-labelledby="library-trace-tab" hidden><p>Recorded inputs and execution details for this archived run.</p><div id="library-reproducibility"></div></section>
     </article>
   </dialog>
   <dialog id="library-delete-confirm" class="library-delete-dialog" aria-labelledby="library-delete-title">

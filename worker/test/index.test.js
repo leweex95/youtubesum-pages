@@ -78,6 +78,7 @@ function memoryLibraryDb() {
             channel_name: values[8], video_language: values[9], upload_date: values[10], upload_datetime: values[11],
             duration_seconds: values[12], transcript_language: values[13], transcript_type: values[14],
             transcript_is_auto_translated: values[15], summary_formats_json: values[16], transcript: values[17],
+            channel_url: values[18], reproducibility_json: values[19],
           });
         } else if (statement.sql.startsWith("INSERT OR IGNORE INTO library_keywords")) {
           if (!keywords.has(values[0])) keywords.set(values[0], { normalized: values[0], keyword: values[1] });
@@ -918,6 +919,7 @@ test("Learning bank imports legacy private GitHub archives before listing D1", a
     output_language: "hu",
     keywords: ["history"],
     channel: "Archive channel",
+    channel_url: "https://www.youtube.com/@archive-channel",
     video_language: "hu",
     upload_date: "2024-01-02",
     upload_datetime: "2024-01-02T03:04:05Z",
@@ -929,6 +931,7 @@ test("Learning bank imports legacy private GitHub archives before listing D1", a
     transcript: "Full transcript text.",
     summarized_at: "2026-12-03T20:00:00Z",
     summaries: { concise: "Archived summary." },
+    reproducibility: { request: { stt_engine: "kaggle-small" }, kaggle: { run_url: "https://www.kaggle.com/code/demo/run/123" }, cost: { kaggle_usd: 0 } },
     audio_opus: { concise: "YXVkaW8=" },
   };
   const compressed = gzipSync(JSON.stringify(archive)).toString("base64");
@@ -962,6 +965,7 @@ test("Learning bank imports legacy private GitHub archives before listing D1", a
     assert.equal(result.items[0].video_id, "H-XChPzuhX4");
     assert.equal(result.items[0].title, "Archived video");
     assert.equal(result.items[0].channel, "Archive channel");
+    assert.equal(result.items[0].channel_url, "https://www.youtube.com/@archive-channel");
     assert.equal(result.items[0].video_language, "hu");
     assert.equal(result.items[0].upload_datetime, "2024-01-02T03:04:05Z");
     assert.equal(await db.prepare("SELECT video_id FROM summaries WHERE video_id = ?").bind("jNQXAC9IVRw").first(),null);
@@ -972,6 +976,7 @@ test("Learning bank imports legacy private GitHub archives before listing D1", a
     assert.equal(detail.item.transcript, "Full transcript text.");
     assert.equal(detail.item.transcript_language, "hu");
     assert.deepEqual(detail.item.summaries, { concise: "Archived summary." });
+    assert.deepEqual(detail.item.reproducibility, archive.reproducibility);
     assert.ok(calls.some(({ url }) => url.includes("/contents/learning-bank/H-XChPzuhX4.json.gz?ref=main")));
 
     const listingCallsBeforeCacheHit = calls.filter(({url}) => url.includes("/contents/learning-bank?ref=main")).length;

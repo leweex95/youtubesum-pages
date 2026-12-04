@@ -69,3 +69,23 @@ test("Learning bank refreshes on demand and confirms permanent repository deleti
   assert.match(css, /\.library-header-actions \{ display: flex;/);
   assert.match(css, /\.library-delete-dialog::backdrop/);
 });
+
+test("Learning bank presents linked video metadata, multi-keyword filters, and a traceability tab", async () => {
+  const [html, script, css, worker, migration] = await Promise.all([
+    read("index.html"), read("app.js"), read("styles.css"), read("worker/src/index.js"), read("worker/migrations/0005_library_trace.sql"),
+  ]);
+  assert.match(html, /id="library-keyword-options"/);
+  assert.match(html, /id="library-trace-tab"[^>]*>Run reproducibility/);
+  assert.match(html, /id="library-reproducibility"/);
+  assert.match(script, /new Set\(\)/);
+  assert.match(script, /selectedLibraryKeywords\.size/);
+  assert.match(script, /Intl\.DisplayNames/);
+  assert.match(script, /i\.ytimg\.com\/vi/);
+  assert.match(script, /channel_url \|\|/);
+  assert.match(script, /exactTime\(value\)/);
+  assert.match(css, /\.library-thumbnail/);
+  assert.match(css, /\.library-trace-panel/);
+  assert.match(worker, /reproducibility_json/);
+  assert.match(migration, /ADD COLUMN channel_url TEXT/);
+  assert.match(migration, /ADD COLUMN reproducibility_json TEXT NOT NULL DEFAULT '\{\}'/);
+});
