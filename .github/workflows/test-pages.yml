@@ -1,0 +1,33 @@
+name: Test Pages and Worker
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - app.js
+      - index.html
+      - styles.css
+      - tests/**
+      - worker/**
+      - .github/workflows/test-pages.yml
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Test Worker API
+        working-directory: worker
+        run: npm test
+      - name: Test static site
+        run: node --test tests/site.test.js
