@@ -826,15 +826,29 @@
   signInButton.addEventListener("click", startSignIn);
   const selectedHistory = new Set();
   let libraryItems = [];
+  let libraryLoadedAt = 0;
+  let libraryHasLoaded = false;
+  let libraryLoading = false;
   let librarySort = "summarized_at";
   let librarySortDirection = "desc";
   const libraryPanel = document.getElementById("library-panel");
   const libraryFeedback = document.getElementById("library-feedback");
   const resendLibrary = document.getElementById("resend-library");
+  const deleteLibraryButton = document.getElementById("delete-library");
+  const refreshLibraryButton = document.getElementById("refresh-library");
+  const libraryDeleteDialog = document.getElementById("library-delete-confirm");
+  const confirmLibraryDelete = document.getElementById("confirm-library-delete");
   const libraryRows = document.getElementById("library-items");
   const librarySearch = document.getElementById("library-search");
   const libraryKeywordFilter = document.getElementById("library-keyword-filter");
   const libraryDetail = document.getElementById("library-detail");
+
+  function updateLibrarySelectionControls() {
+    const count = selectedHistory.size;
+    resendLibrary.disabled = !count || libraryLoading;
+    deleteLibraryButton.disabled = !count || libraryLoading;
+    deleteLibraryButton.textContent = count ? `Delete selected (${count})` : "Delete selected";
+  }
 
   function displayDate(value) {
     if (!value) return "—";
@@ -889,7 +903,7 @@
       check.setAttribute("aria-label", `Select ${item.title} for resend`);
       check.addEventListener("change", () => {
         if (check.checked) selectedHistory.add(item.video_id); else selectedHistory.delete(item.video_id);
-        resendLibrary.disabled = !selectedHistory.size;
+        updateLibrarySelectionControls();
       });
       selectCell.append(check); row.append(selectCell);
       const titleCell = document.createElement("td");
@@ -974,27 +988,40 @@
       renderLibrary();
     });
   }
-  async function loadLibrary(reset = false) {
+  async function loadLibrary(reset = false, forceSync = false) {
     if (!ensureSession()) return;
-    if (reset) { libraryItems = []; selectedHistory.clear(); libraryRows.replaceChildren(); resendLibrary.disabled = true; }
-    libraryFeedback.textContent = "Loading…";
+    if (libraryLoading) return;
+    if (reset) { selectedHistory.clear(); updateLibrarySelectionControls(); }
+    libraryLoading = true;
+    refreshLibraryButton.disabled = true;
+    updateLibrarySelectionControls();
+    libraryFeedback.textContent = libraryItems.length ? "Refreshing saved videos…" : "Loading saved videos…";
     try {
-      let offset = reset ? 0 : libraryItems.length;
+      const updatedItems = [];
+      let offset = 0;
       let nextOffset = offset;
       while (nextOffset !== null) {
-        const response = await backendFetch(`${bridgeOrigin}/api/library?offset=${nextOffset}&limit=100`, {headers:{Authorization:`Bearer ${sessionToken}`},cache:"no-store"});
+        const syncParam = forceSync && nextOffset === 0 ? "&refresh=1" : "";
+        const response = await backendFetch(`${bridgeOrigin}/api/library?offset=${nextOffset}&limit=100${syncParam}`, {headers:{Authorization:`Bearer ${sessionToken}`},cache:"no-store"});
         const result = await response.json();
         if (!response.ok || !result.ok) throw new Error(result.error || "library_unavailable");
-        libraryItems.push(...result.items);
+        updatedItems.push(...result.items);
         nextOffset = result.next_offset;
       }
       try { await loadLibraryKeywords(); } catch { /* The videos remain usable if keyword options cannot load. */ }
+      libraryItems = updatedItems;
+      libraryLoadedAt = Date.now();
+      libraryHasLoaded = true;
       renderLibrary();
       document.getElementById("library-more").hidden = true;
     } catch (error) {
       libraryFeedback.textContent = error.message === "library_archive_sync_unavailable"
         ? "Could not check the saved summaries in the private repository. The bank may be incomplete; reopen this tab to retry."
         : "Could not load your bank. Reopen this tab to retry.";
+    } finally {
+      libraryLoading = false;
+      refreshLibraryButton.disabled = false;
+      updateLibrarySelectionControls();
     }
   }
   const libraryTab = document.getElementById("library-tab");
@@ -1009,9 +1036,58 @@
     libraryTab.tabIndex = showLibrary ? 0 : -1;
     requestTab.tabIndex = showLibrary ? -1 : 0;
   }
-  libraryTab.addEventListener("click", () => { if (!ensureSession()) return; activateDashboardTab(libraryTab); loadLibrary(true); });
+  libraryTab.addEventListener("click", () => {
+    if (!ensureSession()) return;
+    activateDashboardTab(libraryTab);
+    if (!libraryHasLoaded || Date.now() - libraryLoadedAt > 45_000) loadLibrary(true);
+    else renderLibrary();
+  });
   requestTab.addEventListener("click", () => activateDashboardTab(requestTab));
   document.getElementById("library-more").addEventListener("click", () => loadLibrary());
+  refreshLibraryButton.addEventListener("click", () => loadLibrary(true, true));
+  deleteLibraryButton.addEventListener("click", () => {
+    if (!ensureSession() || !selectedHistory.size) return;
+    const count = selectedHistory.size;
+    document.getElementById("library-delete-count").textContent = `You are about to delete ${count} ${count === 1 ? "video" : "videos"} from your Learning bank.`;
+    libraryDeleteDialog.showModal();
+  });
+  confirmLibraryDelete.addEventListener("click", async () => {
+    if (!ensureSession() || !selectedHistory.size || libraryLoading) return;
+    const ids = [...selectedHistory];
+    confirmLibraryDelete.disabled = true;
+    libraryLoading = true;
+    updateLibrarySelectionControls();
+    libraryFeedback.textContent = `Deleting ${ids.length} ${ids.length === 1 ? "video" : "videos"} permanently…`;
+    try {
+      const response = await backendFetch(`${bridgeOrigin}/api/library/delete`, {
+        method:"POST", headers:{Authorization:`Bearer ${sessionToken}`,"Content-Type":"application/json"},
+        body:JSON.stringify({video_ids:ids}),
+      });
+      const result = await response.json();
+      const deleted = Array.isArray(result.deleted) ? result.deleted : [];
+      if (deleted.length) {
+        const deletedIds = new Set(deleted);
+        libraryItems = libraryItems.filter((item) => !deletedIds.has(item.video_id));
+        for (const id of deletedIds) selectedHistory.delete(id);
+        renderLibrary();
+        libraryDeleteDialog.close();
+      }
+      if (!response.ok && !deleted.length) throw new Error(result.error || "library_delete_failed");
+      const failedCount = Array.isArray(result.failed) ? result.failed.length : 0;
+      libraryFeedback.textContent = failedCount
+        ? `${deleted.length} deleted permanently; ${failedCount} could not be deleted. Keep those selected and retry.`
+        : `${deleted.length} ${deleted.length === 1 ? "video" : "videos"} deleted permanently from the repository and Learning bank.`;
+      try { await loadLibraryKeywords(); } catch { /* Deletion is complete even if filters need a reload. */ }
+    } catch (error) {
+      libraryFeedback.textContent = error.message === "unauthorized"
+        ? "Your sign-in expired. Sign in again before deleting."
+        : "Deletion could not be confirmed. Check Actions and the private repository before retrying.";
+    } finally {
+      libraryLoading = false;
+      confirmLibraryDelete.disabled = false;
+      updateLibrarySelectionControls();
+    }
+  });
   resendLibrary.addEventListener("click", async () => {
     if (!ensureSession() || !selectedHistory.size) return;
     resendLibrary.disabled = true;
@@ -1024,6 +1100,7 @@
       }
       libraryFeedback.textContent = "Resend queued. The private workflow will email your saved results.";
     } catch { libraryFeedback.textContent = "Resend could not be confirmed. Check Actions before retrying."; }
+    finally { updateLibrarySelectionControls(); }
   });
   const requestPrompts = {};
   let defaultPrompts = {};
