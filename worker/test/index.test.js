@@ -909,7 +909,9 @@ test("Learning bank imports legacy private GitHub archives before listing D1", a
   );
   const pkcs8 = Buffer.from(await crypto.subtle.exportKey("pkcs8", generated.privateKey));
   const privateKey = createPrivateKey({ key: pkcs8, format: "der", type: "pkcs8" }).export({ format: "pem", type: "pkcs1" }).toString();
-  const env = { ...baseEnv, GITHUB_APP_PRIVATE_KEY: privateKey, SUMMARY_DB: memoryLibraryDb() };
+  const db = memoryLibraryDb();
+  db.seedVideo("jNQXAC9IVRw",{video_id:"jNQXAC9IVRw",keywords_json:'["obsolete"]'});
+  const env = { ...baseEnv, GITHUB_APP_PRIVATE_KEY: privateKey, SUMMARY_DB: db };
   const archive = {
     title: "Archived video",
     video_id: "H-XChPzuhX4",
@@ -962,6 +964,7 @@ test("Learning bank imports legacy private GitHub archives before listing D1", a
     assert.equal(result.items[0].channel, "Archive channel");
     assert.equal(result.items[0].video_language, "hu");
     assert.equal(result.items[0].upload_datetime, "2024-01-02T03:04:05Z");
+    assert.equal(await db.prepare("SELECT video_id FROM summaries WHERE video_id = ?").bind("jNQXAC9IVRw").first(),null);
     const detailResponse = await handleRequest(new Request("https://bridge.workers.dev/api/library/video/H-XChPzuhX4", {
       headers: { Origin: env.PAGES_ORIGIN, Authorization: `Bearer ${session.token}` },
     }), env);

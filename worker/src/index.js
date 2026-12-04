@@ -828,18 +828,30 @@ async function markLibraryArchivesSynced(env) {
 
 async function importMissingLibraryArchives(request, env) {
   const known = await env.SUMMARY_DB.prepare("SELECT video_id FROM summaries").all();
-  const knownIds = new Set((known.results || []).map((row) => row.video_id));
+  const knownRecords = known.results || [];
+  const knownIds = new Set(knownRecords.map((row) => row.video_id));
   const token = await createInstallationToken(env, { contents: "read" });
   const repo = `${env.REPOSITORY_OWNER}/${env.REPOSITORY_NAME}`;
   const listingUrl = new URL(`${GITHUB_API}/repos/${repo}/contents/learning-bank`);
   listingUrl.searchParams.set("ref", env.WORKFLOW_REF);
   const listingResponse = await fetch(listingUrl, { headers: githubHeaders(token), signal: AbortSignal.timeout(12000) });
-  if (listingResponse.status === 404) return false;
+  if (listingResponse.status === 404) {
+    for (let index = 0; index < knownRecords.length; index += 20) {
+      await removeLibraryRows(env,knownRecords.slice(index,index + 20).map((row) => row.video_id));
+    }
+    return false;
+  }
   if (!listingResponse.ok) throw new Error("archive_listing_unavailable");
   const files = await listingResponse.json().catch(() => null);
   if (!Array.isArray(files)) throw new Error("archive_listing_invalid");
-  const missing = files
-    .filter((file) => file?.type === "file" && /^([A-Za-z0-9_-]{11})\.json\.gz$/.test(file.name || ""))
+  const archiveFiles = files
+    .filter((file) => file?.type === "file" && /^([A-Za-z0-9_-]{11})\.json\.gz$/.test(file.name || ""));
+  const archivedIds = new Set(archiveFiles.map((file) => file.name.slice(0,-8)));
+  const staleIds = [...knownIds].filter((videoId) => !archivedIds.has(videoId));
+  for (let index = 0; index < staleIds.length; index += 20) {
+    await removeLibraryRows(env,staleIds.slice(index,index + 20));
+  }
+  const missing = archiveFiles
     .filter((file) => !knownIds.has(file.name.slice(0, -8)));
   const batch = missing.slice(0, 20);
   for (const file of batch) {
