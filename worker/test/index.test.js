@@ -1085,6 +1085,39 @@ test("Learning bank deletion never requests GitHub App contents:write", async ()
   }finally{globalThis.fetch=originalFetch;}
 });
 
+test("missing default-branch deletion workflow returns a precise error and preserves the archive", async () => {
+  const generated=await crypto.subtle.generateKey(
+    {name:"RSASSA-PKCS1-v1_5",modulusLength:2048,publicExponent:Uint8Array.of(1,0,1),hash:"SHA-256"},true,["sign","verify"],
+  );
+  const pkcs8=Buffer.from(await crypto.subtle.exportKey("pkcs8",generated.privateKey));
+  const privateKey=createPrivateKey({key:pkcs8,format:"der",type:"pkcs8"}).export({format:"pem",type:"pkcs1"}).toString();
+  const db=memoryLibraryDb();
+  db.seedVideo("jNQXAC9IVRw",{video_id:"jNQXAC9IVRw",keywords_json:"[]"});
+  const env={...baseEnv,GITHUB_APP_PRIVATE_KEY:privateKey,SUMMARY_DB:db};
+  const session=await createSessionToken("leweex95","74991597",env);
+  const originalFetch=globalThis.fetch;
+  let dispatchBody;
+  globalThis.fetch=async (input,init={})=>{
+    if(String(input).endsWith("/app/installations/67890/access_tokens")) return Response.json({token:"temporary-installation-token"},{status:201});
+    if(String(input).endsWith("/actions/workflows/delete-library.yml/dispatches")){
+      dispatchBody=JSON.parse(init.body);
+      return Response.json({message:"Not Found"},{status:404});
+    }
+    throw new Error(`Unexpected GitHub request: ${String(input)}`);
+  };
+  try{
+    const response=await handleRequest(new Request("https://bridge.workers.dev/api/library/delete",{
+      method:"POST",headers:{Origin:env.PAGES_ORIGIN,Authorization:`Bearer ${session.token}`,"Content-Type":"application/json"},
+      body:JSON.stringify({video_ids:["jNQXAC9IVRw"]}),
+    }),env);
+    assert.equal(response.status,502);
+    assert.equal((await response.json()).error,"delete_workflow_unavailable");
+    assert.equal(dispatchBody.ref,"main");
+    assert.notEqual((await db.prepare("SELECT video_id FROM summaries WHERE video_id = ?").bind("jNQXAC9IVRw").first()),null);
+    assert.equal(await db.prepare("SELECT request_id FROM pending_library_deletions").first(),null);
+  }finally{globalThis.fetch=originalFetch;}
+});
+
 test("GitHub App permission failure has a precise new error and creates no false deletion", async () => {
   const generated=await crypto.subtle.generateKey(
     {name:"RSASSA-PKCS1-v1_5",modulusLength:2048,publicExponent:Uint8Array.of(1,0,1),hash:"SHA-256"},true,["sign","verify"],

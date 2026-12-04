@@ -1723,7 +1723,7 @@ async function deleteLibrary(request, env) {
   }).catch(() => null);
   if (!response?.ok) {
     await env.SUMMARY_DB.prepare("DELETE FROM pending_library_deletions WHERE request_id = ?").bind(requestId).run();
-    return jsonResponse({ok:false,error:"delete_workflow_dispatch_failed"},502,request,env);
+    return jsonResponse({ok:false,error:response?.status === 404 ? "delete_workflow_unavailable" : "delete_workflow_dispatch_failed"},502,request,env);
   }
   return jsonResponse({
     ok:true,state:"queued",request_id:requestId,

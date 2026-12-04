@@ -1092,6 +1092,8 @@
     } catch (error) {
       const message = error.message === "unauthorized"
         ? "Your sign-in expired. Sign in again before deleting."
+        : error.message === "delete_workflow_unavailable"
+          ? "The permanent deletion workflow is not available on the repository’s default branch yet. No entry was removed."
         : error.message === "delete_workflow_timeout"
           ? "Deletion is still running. Check private Actions before retrying."
           : `Deletion failed (${error.message || "unknown_error"}). No entry was removed from the Learning bank.`;
