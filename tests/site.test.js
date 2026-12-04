@@ -76,6 +76,7 @@ test("Learning bank presents linked video metadata, multi-keyword filters, and a
   ]);
   assert.match(html, /id="library-keyword-options"/);
   assert.match(html, /aria-label="Filter by keywords"/);
+  assert.match(html, /styles\.css\?v=20261204-learning-bank-filter1/);
   assert.match(html, /id="library-trace-tab"[^>]*>Run reproducibility/);
   assert.match(html, /id="library-reproducibility"/);
   assert.match(script, /new Set\(\)/);
