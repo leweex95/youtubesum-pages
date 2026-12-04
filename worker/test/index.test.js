@@ -999,6 +999,36 @@ test("Learning bank imports legacy private GitHub archives before listing D1", a
   }
 });
 
+test("Learning bank thumbnail proxy validates IDs and falls through YouTube image variants", async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (input) => {
+    calls.push(String(input));
+    if (calls.length === 1) return new Response("missing", { status: 404 });
+    return new Response(new Uint8Array([0xff, 0xd8, 0xff]), { status: 200, headers: { "Content-Type": "image/jpeg" } });
+  };
+  try {
+    const invalid = await handleRequest(new Request("https://bridge.workers.dev/api/library/thumbnail/not-a-video-id"), baseEnv);
+    assert.equal(invalid.status, 404);
+    assert.equal(calls.length, 0);
+
+    const response = await handleRequest(new Request("https://bridge.workers.dev/api/library/thumbnail/W71_vZ4wfL4", {
+      headers: { Origin: baseEnv.PAGES_ORIGIN },
+    }), baseEnv);
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get("Content-Type"), /^image\//);
+    assert.match(response.headers.get("Cache-Control"), /s-maxage=604800/);
+    assert.equal(response.headers.get("Access-Control-Allow-Origin"), baseEnv.PAGES_ORIGIN);
+    assert.deepEqual([...new Uint8Array(await response.arrayBuffer())], [0xff, 0xd8, 0xff]);
+    assert.deepEqual(calls, [
+      "https://i.ytimg.com/vi/W71_vZ4wfL4/mqdefault.jpg",
+      "https://i.ytimg.com/vi/W71_vZ4wfL4/hqdefault.jpg",
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("Learning bank deletion dispatches through Actions and removes D1 only after the commit succeeds", async () => {
   const generated = await crypto.subtle.generateKey(
     { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: Uint8Array.of(1, 0, 1), hash: "SHA-256" },

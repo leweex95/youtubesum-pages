@@ -75,15 +75,24 @@ test("Learning bank presents linked video metadata, multi-keyword filters, and a
     read("index.html"), read("app.js"), read("styles.css"), read("worker/src/index.js"), read("worker/migrations/0005_library_trace.sql"),
   ]);
   assert.match(html, /id="library-keyword-options"/);
+  assert.match(html, /aria-label="Filter by keywords"/);
   assert.match(html, /id="library-trace-tab"[^>]*>Run reproducibility/);
   assert.match(html, /id="library-reproducibility"/);
   assert.match(script, /new Set\(\)/);
   assert.match(script, /selectedLibraryKeywords\.size/);
   assert.match(script, /Intl\.DisplayNames/);
   assert.match(script, /i\.ytimg\.com\/vi/);
-  assert.match(script, /channel_url \|\|/);
+  assert.match(script, /img\.youtube\.com\/vi/);
+  assert.match(script, /\/api\/library\/thumbnail\//);
+  assert.match(script, /safeChannelUrl\(item\.channel_url\)/);
+  assert.match(script, /label === "Channel"/);
+  assert.match(script, /library-thumbnail-unavailable/);
+  assert.match(script, /thumbnailAttempt/);
+  assert.match(script, /Videos must match every selected keyword/);
   assert.match(script, /exactTime\(value\)/);
   assert.match(css, /\.library-thumbnail/);
+  assert.match(css, /justify-content: flex-end/);
+  assert.match(css, /\.library-keyword-options-head/);
   assert.match(css, /\.library-trace-panel/);
   assert.match(worker, /reproducibility_json/);
   assert.match(migration, /ADD COLUMN channel_url TEXT/);

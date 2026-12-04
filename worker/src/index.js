@@ -162,6 +162,10 @@ export async function handleRequest(request, env) {
     return getLibraryKeywords(request, env);
   }
 
+  if (url.pathname.startsWith("/api/library/thumbnail/") && request.method === "GET") {
+    return getLibraryThumbnail(request, url.pathname.slice("/api/library/thumbnail/".length));
+  }
+
   if (url.pathname.startsWith("/api/library/video/") && request.method === "GET") {
     return getLibraryVideo(request, env, url.pathname.slice("/api/library/video/".length));
   }
@@ -203,6 +207,36 @@ export async function handleRequest(request, env) {
   }
 
   return jsonResponse({ ok: false, error: "not_found" }, 404, request, env);
+}
+
+async function getLibraryThumbnail(request, videoId) {
+  if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) {
+    return new Response(null, { status: 404, headers: { "Cache-Control": "public, max-age=300" } });
+  }
+  const variants = ["mqdefault", "hqdefault", "sddefault", "default", "0"];
+  for (const variant of variants) {
+    const upstreamUrl = `https://i.ytimg.com/vi/${videoId}/${variant}.jpg`;
+    let upstream;
+    try {
+      upstream = await fetch(upstreamUrl, {
+        headers: { Accept: "image/avif,image/webp,image/apng,image/*,*/*;q=0.8" },
+        cf: { cacheTtl: 86400, cacheEverything: true },
+      });
+    } catch {
+      continue;
+    }
+    const contentType = upstream.headers.get("Content-Type") || "";
+    if (!upstream.ok || !contentType.toLowerCase().startsWith("image/")) continue;
+    const headers = new Headers({
+      "Content-Type": contentType,
+      "Cache-Control": "public, max-age=86400, s-maxage=604800, stale-while-revalidate=86400",
+      "X-Content-Type-Options": "nosniff",
+    });
+    const origin = request.headers.get("Origin");
+    if (origin && /^https:\/\/leweex95\.github\.io$/.test(origin)) headers.set("Access-Control-Allow-Origin", origin);
+    return new Response(upstream.body, { status: 200, headers });
+  }
+  return new Response(null, { status: 404, headers: { "Cache-Control": "public, max-age=300" } });
 }
 
 export function canonicalizeYouTubeUrl(input) {

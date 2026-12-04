@@ -918,11 +918,30 @@
       selectCell.append(check); row.append(selectCell);
       const thumbCell = document.createElement("td");
       const videoLink = document.createElement("a"); videoLink.href = item.url || `https://www.youtube.com/watch?v=${encodeURIComponent(item.video_id)}`; videoLink.target = "_blank"; videoLink.rel = "noopener noreferrer"; videoLink.setAttribute("aria-label", `Watch ${item.title} on YouTube`);
-      const thumb = document.createElement("img"); thumb.className = "library-thumbnail"; thumb.loading = "lazy"; thumb.width = 120; thumb.height = 68; thumb.src = `https://i.ytimg.com/vi/${encodeURIComponent(item.video_id)}/mqdefault.jpg`; thumb.alt = ""; videoLink.append(thumb); thumbCell.append(videoLink); row.append(thumbCell);
+      const thumb = document.createElement("img"); thumb.className = "library-thumbnail"; thumb.loading = "lazy"; thumb.width = 120; thumb.height = 68; thumb.referrerPolicy = "no-referrer"; thumb.alt = "";
+      const thumbnailId = encodeURIComponent(item.video_id);
+      thumb.dataset.thumbnailSources = JSON.stringify([
+        `${bridgeOrigin}/api/library/thumbnail/${thumbnailId}`,
+        `https://img.youtube.com/vi/${thumbnailId}/mqdefault.jpg`,
+        `https://img.youtube.com/vi/${thumbnailId}/hqdefault.jpg`,
+        `https://i.ytimg.com/vi/${thumbnailId}/hqdefault.jpg`,
+        `https://img.youtube.com/vi/${thumbnailId}/default.jpg`,
+      ]);
+      thumb.dataset.thumbnailAttempt = "0";
+      thumb.src = JSON.parse(thumb.dataset.thumbnailSources)[0];
+      thumb.addEventListener("error", () => {
+        const sources = JSON.parse(thumb.dataset.thumbnailSources);
+        const next = Number(thumb.dataset.thumbnailAttempt) + 1;
+        if (next < sources.length) { thumb.dataset.thumbnailAttempt = String(next); thumb.src = sources[next]; return; }
+        thumb.classList.add("library-thumbnail-unavailable");
+        thumb.src = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 240 136'%3E%3Crect width='240' height='136' rx='12' fill='%23242d34'/%3E%3Ccircle cx='120' cy='68' r='25' fill='%233b4852'/%3E%3Cpath d='M114 54v28l23-14z' fill='%23cbd5dc'/%3E%3C/svg%3E";
+        thumb.title = "YouTube did not provide a thumbnail for this video";
+      });
+      videoLink.append(thumb); thumbCell.append(videoLink); row.append(thumbCell);
       const titleCell = document.createElement("td");
       const open = document.createElement("a"); open.className = "library-title-button"; open.textContent = item.title; open.href = item.url || `https://www.youtube.com/watch?v=${encodeURIComponent(item.video_id)}`; open.target = "_blank"; open.rel = "noopener noreferrer"; open.setAttribute("aria-label", `Watch ${item.title} on YouTube`); titleCell.append(open); row.append(titleCell);
       const channelCell = document.createElement("td");
-      if (item.channel) { const channel = document.createElement("a"); channel.textContent = item.channel; channel.href = item.channel_url || `https://www.youtube.com/results?search_query=${encodeURIComponent(item.channel)}`; channel.target = "_blank"; channel.rel = "noopener noreferrer"; channelCell.append(channel); } else channelCell.textContent = "—";
+      if (item.channel) { const channel = document.createElement("a"); channel.textContent = item.channel; channel.href = safeChannelUrl(item.channel_url) || `https://www.youtube.com/results?search_query=${encodeURIComponent(item.channel)}`; channel.target = "_blank"; channel.rel = "noopener noreferrer"; channelCell.append(channel); } else channelCell.textContent = "—";
       row.append(channelCell);
       const langCell = document.createElement("td"); langCell.textContent = languageName(item.video_language); row.append(langCell);
       row.append(dateCell(item.upload_datetime || item.upload_date));
@@ -947,9 +966,14 @@
     const result = await response.json();
     if (!response.ok || !result.ok) throw new Error(result.error || "library_keywords_unavailable");
     libraryKeywordFilter.replaceChildren();
+    const filterHead = document.createElement("div"); filterHead.className = "library-keyword-options-head";
+    const selectedCount = document.createElement("span"); selectedCount.textContent = "Videos must match every selected keyword";
+    const clear = document.createElement("button"); clear.type = "button"; clear.className = "library-keyword-clear"; clear.textContent = "Clear"; clear.disabled = selectedLibraryKeywords.size === 0;
+    clear.addEventListener("click", () => { selectedLibraryKeywords.clear(); libraryKeywordFilter.querySelectorAll('input[type="checkbox"]').forEach((input) => { input.checked = false; }); libraryKeywordToggle.textContent = "All keywords"; clear.disabled = true; renderLibrary(); });
+    filterHead.append(selectedCount, clear); libraryKeywordFilter.append(filterHead);
     for (const keyword of result.keywords || []) {
       const label = document.createElement("label"); const check = document.createElement("input"); check.type = "checkbox"; check.value = keyword; check.checked = selectedLibraryKeywords.has(keyword);
-      check.addEventListener("change", () => { if (check.checked) selectedLibraryKeywords.add(keyword); else selectedLibraryKeywords.delete(keyword); libraryKeywordToggle.textContent = selectedLibraryKeywords.size ? `${selectedLibraryKeywords.size} selected` : "All keywords"; renderLibrary(); });
+      check.addEventListener("change", () => { if (check.checked) selectedLibraryKeywords.add(keyword); else selectedLibraryKeywords.delete(keyword); libraryKeywordToggle.textContent = selectedLibraryKeywords.size ? `${selectedLibraryKeywords.size} selected` : "All keywords"; clear.disabled = selectedLibraryKeywords.size === 0; renderLibrary(); });
       label.append(check, document.createTextNode(keyword)); libraryKeywordFilter.append(label);
     }
     libraryKeywordToggle.textContent = selectedLibraryKeywords.size ? `${selectedLibraryKeywords.size} selected` : "All keywords";
@@ -980,7 +1004,14 @@
         ["Output language",item.output_language], ["Summary formats",(item.summary_formats || Object.keys(item.summaries || {})).join(", ")], ["Summarized",displayDate(item.summarized_at)],
       ];
       const list = document.getElementById("library-metadata");
-      for (const [label,value] of metadata) if (value) { const term = document.createElement("dt"); term.textContent = label; const detail = document.createElement("dd"); detail.textContent = value; list.append(term,detail); }
+      for (const [label,value] of metadata) if (value) {
+        const term = document.createElement("dt"); term.textContent = label;
+        const detail = document.createElement("dd");
+        if (label === "Channel" && item.channel_url) { const link = document.createElement("a"); link.href = safeChannelUrl(item.channel_url) || `https://www.youtube.com/results?search_query=${encodeURIComponent(value)}`; link.textContent = value; link.target = "_blank"; link.rel = "noopener noreferrer"; detail.append(link); }
+        else if (label === "Channel") { const link = document.createElement("a"); link.href = `https://www.youtube.com/results?search_query=${encodeURIComponent(value)}`; link.textContent = value; link.target = "_blank"; link.rel = "noopener noreferrer"; detail.append(link); }
+        else detail.textContent = value;
+        list.append(term,detail);
+      }
       const tags = document.getElementById("library-detail-keywords");
       for (const value of item.keywords || []) { const chip = document.createElement("span"); chip.className = "library-keyword-chip"; chip.textContent = value; tags.append(chip); }
       const summaries = document.getElementById("library-summaries");
@@ -995,6 +1026,11 @@
       title.textContent = "Could not load this video";
       document.getElementById("library-transcript").textContent = "Reopen the Learning bank and try again.";
     }
+  }
+  function safeChannelUrl(value) {
+    if (!value) return null;
+    try { const url = new URL(value); return url.protocol === "https:" && ["youtube.com","www.youtube.com"].includes(url.hostname) && /^\/(?:@[^/]+|channel\/UC[A-Za-z0-9_-]+|user\/[^/]+|c\/[^/]+)/.test(url.pathname) ? url.href : null; }
+    catch { return null; }
   }
   function renderReproducibility(trace) {
     const root = document.getElementById("library-reproducibility");
