@@ -62,7 +62,7 @@ test("Learning bank refreshes on demand and confirms permanent repository deleti
   assert.match(html, /id="library-delete-confirm"[^>]*aria-labelledby="library-delete-title"/);
   assert.match(html, /This permanently removes the selected videos, transcripts, summaries, and narration files from the private repository and the Learning bank\./);
   assert.match(html, /id="confirm-library-delete"[^>]*>Delete permanently/);
-  assert.match(html, /app\.js\?v=20261205-knowledge-semantic1/);
+  assert.match(html, /app\.js\?v=20261205-knowledge-semantic2/);
   assert.match(script, /api\/library\/delete/);
   assert.match(script, /delete_workflow_unavailable/);
   assert.match(script, /not available on the repository’s default branch yet/);
@@ -89,7 +89,7 @@ test("Learning bank presents linked video metadata, multi-keyword filters, and a
   assert.match(html, /class="thumbnail-heading">Thumbnail<\/th>/);
   assert.match(html, /img-src 'self' data: https:\/\/youtubesum-submit\.csibi-levente14\.workers\.dev https:\/\/img\.youtube\.com https:\/\/i\.ytimg\.com/);
   assert.match(html, /aria-label="Filter by keywords"/);
-  assert.match(html, /styles\.css\?v=20261205-knowledge-semantic1/);
+  assert.match(html, /styles\.css\?v=20261205-knowledge-semantic2/);
   assert.match(html, /id="library-trace-tab"[^>]*>Run reproducibility/);
   assert.match(html, /id="library-reproducibility"/);
   assert.match(script, /new Set\(\)/);

@@ -1306,6 +1306,20 @@
   knowledgeEl("knowledge-next").addEventListener("click",()=>{if(knowledge.nextTopic!==null)void loadKnowledgeOverview(knowledge.nextTopic);});
   knowledgeEl("knowledge-more").addEventListener("click",()=>{if(knowledge.nextEntry!==null)void loadKnowledgeEntries(knowledge.nextEntry);});
   knowledgeEl("knowledge-apply-dates").addEventListener("click",()=>{if(knowledge.selected)void selectKnowledgeTopic(knowledge.selected);});
+  knowledgeEl("knowledge-semantic-query").addEventListener("click",()=>{
+    if(!ensureSession())return;
+    const query=knowledgeEl("knowledge-search").value.trim();
+    if(!query||query.length>100){knowledgeEl("knowledge-feedback").textContent="Enter a search query of 1–100 characters.";return;}
+    knowledge.detailEpoch++;
+    knowledge.selected=query;knowledge.entries=[];knowledge.relations=[];knowledge.nextEntry=null;
+    knowledgeEl("knowledge-detail").hidden=false;
+    knowledgeEl("knowledge-detail-heading").textContent=query;
+    knowledgeEl("knowledge-detail-status").textContent="Semantic scope will be resolved by the Windows runner when generating the briefing.";
+    knowledgeEl("knowledge-entries").replaceChildren();knowledgeEl("knowledge-relations").replaceChildren();
+    knowledgeEl("knowledge-more").hidden=true;
+    knowledgeEl("briefing-related").checked=true;
+    renderKnowledgeTopics();
+  });
   function briefingMessage(message, link, label) {
     const status=knowledgeEl("briefing-status");
     status.replaceChildren(document.createTextNode(message));

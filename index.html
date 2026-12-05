@@ -8,7 +8,7 @@
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://youtubesum-submit.csibi-levente14.workers.dev; img-src 'self' data: https://youtubesum-submit.csibi-levente14.workers.dev https://img.youtube.com https://i.ytimg.com; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
     <meta name="description" content="A personal, multi-stage YouTube workflow: caption retrieval, agentic ChatGPT summarization, optional Kaggle GPU speech recognition and narration, and private email delivery.">
     <title>YouTube Summary Desk · Personal project</title>
-    <link rel="stylesheet" href="styles.css?v=20261205-knowledge-semantic1">
+    <link rel="stylesheet" href="styles.css?v=20261205-knowledge-semantic2">
     <link rel="stylesheet" href="theme.css?v=20261203-caption-layout3">
     <script src="theme.js" defer></script>
   </head>
@@ -55,7 +55,8 @@
         <form id="knowledge-search-form" class="knowledge-controls">
           <label for="knowledge-search">Find a topic</label>
           <input id="knowledge-search" type="search" maxlength="100" placeholder="Search topics">
-          <button type="submit">Search</button>
+          <button type="submit">Search topics</button>
+          <button type="button" id="knowledge-semantic-query">Briefing from search query</button>
         </form>
         <p id="knowledge-coverage" class="knowledge-caption"></p>
         <div class="knowledge-layout">
@@ -239,7 +240,7 @@
 
       </section>
     </main>
-    <script src="app.js?v=20261205-knowledge-semantic1" defer></script>
+    <script src="app.js?v=20261205-knowledge-semantic2" defer></script>
   <dialog id="library-detail" class="library-detail-dialog" aria-labelledby="library-detail-title">
     <article class="library-detail-card">
       <header class="library-detail-header">
