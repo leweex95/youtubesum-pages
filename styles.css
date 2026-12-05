@@ -374,7 +374,6 @@ body.dashboard .request-panel .request-card { padding: 10px 18px; }
 #library-table th { position: sticky; top: 0; z-index: 1; padding: 0; background: var(--panel-soft); color: var(--muted); white-space: nowrap; }
 #library-table th:first-child { width: 38px; }
 #library-table th:nth-child(2) { width: 132px; }
-#library-table th.thumbnail-heading { padding: 8px 10px; }
 #library-table th button { display: flex; width: 100%; min-height: 42px; align-items: center; gap: 7px; padding: 8px 10px; border: 0; background: transparent; color: inherit; font: inherit; font-weight: 700; text-align: left; cursor: pointer; }
 #library-table th button:hover, #library-table th button:focus-visible { color: var(--green); }
 #library-table td { padding: 10px; border-top: 1px solid var(--line); vertical-align: middle; }
