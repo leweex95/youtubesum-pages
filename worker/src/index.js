@@ -47,6 +47,15 @@ export default {
       return jsonResponse({ ok: false, error: "bridge_unavailable" }, 503, request, env);
     }
   },
+  async scheduled(_controller, env) {
+    // Synchronize already-enriched repository archives independently of the UI.
+    if (!env.SUMMARY_DB) throw new Error("library_unavailable");
+    const request = new Request(env.PAGES_URL || env.PAGES_ORIGIN, {
+      headers: {Origin:env.PAGES_ORIGIN},
+    });
+    const more = await importMissingLibraryArchives(request, env);
+    if (!more) await markLibraryArchivesSynced(env);
+  },
 };
 
 // A per-request object serializes dispatch attempts across Worker isolates.
@@ -136,7 +145,7 @@ export async function handleRequest(request, env, ctx) {
     return preflight(request, env);
   }
 
-  if ((url.pathname === "/api/prompts" || url.pathname === "/api/status" || url.pathname.startsWith("/api/status/") || url.pathname === "/api/library" || url.pathname === "/api/library/keywords" || url.pathname.startsWith("/api/library/video/")) && request.method === "OPTIONS") {
+  if ((url.pathname === "/api/prompts" || url.pathname === "/api/status" || url.pathname.startsWith("/api/status/") || url.pathname === "/api/library" || url.pathname === "/api/library/keywords" || url.pathname === "/api/library/knowledge" || url.pathname.startsWith("/api/library/video/")) && request.method === "OPTIONS") {
     return preflight(request, env);
   }
 
@@ -156,6 +165,16 @@ export async function handleRequest(request, env, ctx) {
 
   if (url.pathname === "/api/library" && request.method === "GET") {
     return getLibrary(request, env, ctx);
+  }
+
+  if (url.pathname === "/api/library/briefing" || url.pathname.startsWith("/api/library/briefing/")) {
+    if (request.method === "OPTIONS") return preflight(request, env);
+    if (url.pathname === "/api/library/briefing" && request.method === "POST") return requestBriefing(request, env);
+    if (url.pathname.startsWith("/api/library/briefing/") && request.method === "GET") return getBriefingStatus(request, env, url.pathname.split("/").at(-1));
+  }
+
+  if (url.pathname === "/api/library/knowledge" && request.method === "GET") {
+    return getLibraryKnowledge(request, env);
   }
 
   if (url.pathname === "/api/library/keywords" && request.method === "GET") {
@@ -849,9 +868,10 @@ async function markLibraryArchivesSynced(env) {
 }
 
 async function importMissingLibraryArchives(request, env) {
-  const known = await env.SUMMARY_DB.prepare("SELECT video_id FROM summaries").all();
+  const known = await env.SUMMARY_DB.prepare("SELECT video_id, archive_sha FROM summaries").all();
   const knownRecords = known.results || [];
   const knownIds = new Set(knownRecords.map((row) => row.video_id));
+  const knownShas = new Map(knownRecords.map((row) => [row.video_id, row.archive_sha]));
   const token = await createInstallationToken(env, { contents: "read" });
   const repo = `${env.REPOSITORY_OWNER}/${env.REPOSITORY_NAME}`;
   const listingUrl = new URL(`${GITHUB_API}/repos/${repo}/contents/learning-bank`);
@@ -865,7 +885,7 @@ async function importMissingLibraryArchives(request, env) {
   }
   if (!listingResponse.ok) throw new Error("archive_listing_unavailable");
   const files = await listingResponse.json().catch(() => null);
-  if (!Array.isArray(files)) throw new Error("archive_listing_invalid");
+  if (!Array.isArray(files) || files.length >= 1000) throw new Error("archive_listing_invalid_or_truncated");
   const archiveFiles = files
     .filter((file) => file?.type === "file" && /^([A-Za-z0-9_-]{11})\.json\.gz$/.test(file.name || ""));
   const archivedIds = new Set(archiveFiles.map((file) => file.name.slice(0,-8)));
@@ -874,7 +894,7 @@ async function importMissingLibraryArchives(request, env) {
     await removeLibraryRows(env,staleIds.slice(index,index + 20));
   }
   const missing = archiveFiles
-    .filter((file) => !knownIds.has(file.name.slice(0, -8)));
+    .filter((file) => !knownIds.has(file.name.slice(0, -8)) || (file.sha && knownShas.get(file.name.slice(0, -8)) !== file.sha));
   const batch = missing.slice(0, 20);
   for (const file of batch) {
     const videoId = file.name.slice(0, -8);
@@ -888,7 +908,7 @@ async function importMissingLibraryArchives(request, env) {
     if (compressed.byteLength > MAX_LIBRARY_RECORD_BYTES) throw new Error("archive_too_large");
     const decompressed = new Response(new Blob([compressed]).stream().pipeThrough(new DecompressionStream("gzip")));
     const record = JSON.parse(await decompressed.text());
-    if (record.video_id !== videoId) throw new Error("archive_record_mismatch");
+    if (record.video_id !== videoId || (file.sha && content.sha && file.sha !== content.sha)) throw new Error("archive_record_mismatch");
     const saved = await persistLibraryRecord({
       video_id: videoId,
       title: record.title,
@@ -909,10 +929,187 @@ async function importMissingLibraryArchives(request, env) {
       transcript: typeof record.transcript === "string" ? record.transcript : "",
       reproducibility: record.reproducibility && typeof record.reproducibility === "object" ? record.reproducibility : {},
       summarized_at: record.summarized_at || null,
+      knowledge: record.knowledge,
+      archive_sha: file.sha || null,
     }, request, env);
     if (!saved.ok) throw new Error("archive_record_invalid");
   }
   return missing.length > batch.length;
+}
+
+const KNOWLEDGE_RELATIONS = new Set(["DUPLICATE", "REFINEMENT", "CONTRADICTION", "EVOLUTION", "RELATED"]);
+const KNOWLEDGE_ID = /^[a-f0-9]{64}$/;
+
+function validateKnowledge(payload, videoId, summaries) {
+  if (payload == null) return null;
+  if (payload.schema_version !== 1 || !KNOWLEDGE_ID.test(payload.fingerprint || "") ||
+      !Array.isArray(payload.entries) || payload.entries.length > 100 ||
+      !Array.isArray(payload.relations) || payload.relations.length > 800 ||
+      JSON.stringify(payload).length > 500000) throw new Error("invalid_knowledge");
+  const ids = new Set();
+  for (const e of payload.entries) {
+    if (!e || !KNOWLEDGE_ID.test(e.id || "") || ids.has(e.id) || e.video_id !== videoId ||
+        !["claim", "event", "insight"].includes(e.kind) || !KNOWLEDGE_ID.test(e.source_hash || "") ||
+        typeof e.text !== "string" || !e.text.trim() || e.text.length > 2000 ||
+        typeof e.evidence !== "string" || !e.evidence.trim() ||
+        typeof summaries[e.summary_format] !== "string" || !summaries[e.summary_format].includes(e.evidence) ||
+        !Array.isArray(e.topics) || e.topics.length < 1 || e.topics.length > 10 ||
+        e.topics.some(t => typeof t !== "string" || !t.trim() || t.length > 100)) throw new Error("invalid_entry");
+    if (e.event_date != null || e.date_evidence != null) {
+      if (!validBriefingDay(e.event_date) || typeof e.date_evidence !== "string" ||
+          !e.evidence.includes(e.date_evidence) || explicitKnowledgeDate(e.date_evidence) !== e.event_date) throw Error("invalid_event_date");
+    }
+    ids.add(e.id);
+  }
+  for (const r of payload.relations) {
+    if (!r || !ids.has(r.source) || !KNOWLEDGE_ID.test(r.target || "") || r.source === r.target ||
+        !KNOWLEDGE_RELATIONS.has(r.relation)) throw new Error("invalid_relation");
+  }
+  return payload;
+}
+
+function explicitKnowledgeDate(value) {
+  if (validBriefingDay(value)) return value;
+  const months=["january","february","march","april","may","june","july","august","september","october","november","december"];
+  const dmy=/^(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})$/.exec(value);
+  const mdy=/^([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})$/.exec(value);
+  if(!dmy&&!mdy)return null;
+  const month=months.indexOf((dmy?dmy[2]:mdy[1]).toLowerCase())+1;
+  const normalized=(dmy?dmy[3]:mdy[3])+"-"+String(month).padStart(2,"0")+"-"+String(Number(dmy?dmy[1]:mdy[2])).padStart(2,"0");
+  return validBriefingDay(normalized)?normalized:null;
+}
+
+function validBriefingDay(value) {
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0,10) === value;
+}
+
+async function requestBriefing(request, env) {
+  if (!isAllowedPagesOrigin(request,env) || !await hasOwnerSession(request,env)) return jsonResponse({ok:false,error:"unauthorized"},401,request,env);
+  const body=await readJsonLimited(request).catch(()=>null);
+  if (!body || typeof body.topic!=="string" || !body.topic.trim() || body.topic.length>100 ||
+      typeof body.language!=="string" || !/^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$/.test(body.language) ||
+      ![5,15,30].includes(body.minutes) || !["published","event"].includes(body.date_basis||"published") || typeof body.audio!=="boolean" || typeof body.related!=="boolean" ||
+      (body.start && !validBriefingDay(body.start)) || (body.end && !validBriefingDay(body.end)) ||
+      (body.start && body.end && body.start>body.end)) return jsonResponse({ok:false,error:"invalid_briefing"},400,request,env);
+  const id=crypto.randomUUID().replaceAll("-","");
+  const repo=env.REPOSITORY_OWNER+"/"+env.REPOSITORY_NAME;
+  try {
+    const token=await createInstallationToken(env,{actions:"write"});
+    const result=await fetch(GITHUB_API+"/repos/"+repo+"/actions/workflows/knowledge-briefing.yml/dispatches",{
+      method:"POST",headers:githubHeaders(token),signal:AbortSignal.timeout(12000),
+      body:JSON.stringify({ref:env.WORKFLOW_REF,inputs:{request_id:id,topic:body.topic.trim(),language:body.language,
+        minutes:String(body.minutes),start:body.start||"",end:body.end||"",date_basis:body.date_basis||"published",audio:String(body.audio),related:String(body.related)}})
+    });
+    if(!result.ok) return jsonResponse({ok:false,error:result.status===404?"briefing_workflow_unavailable":"briefing_dispatch_failed"},502,request,env);
+    return jsonResponse({ok:true,request_id:id,state:"queued",actions_url:"https://github.com/"+repo+"/actions/workflows/knowledge-briefing.yml"},202,request,env);
+  } catch {return jsonResponse({ok:false,error:"briefing_dispatch_unconfirmed"},502,request,env);}
+}
+
+async function getBriefingStatus(request,env,id) {
+  if (!isAllowedPagesOrigin(request,env) || !await hasOwnerSession(request,env)) return jsonResponse({ok:false,error:"unauthorized"},401,request,env);
+  if(!/^[a-f0-9]{32}$/.test(id))return jsonResponse({ok:false,error:"invalid_request"},400,request,env);
+  const repo=env.REPOSITORY_OWNER+"/"+env.REPOSITORY_NAME;
+  const actions=GITHUB_API+"/repos/"+repo+"/actions";
+  try {
+    const token=await createInstallationToken(env,{actions:"read"});
+    const url=new URL(actions+"/workflows/knowledge-briefing.yml/runs");
+    url.searchParams.set("branch",env.WORKFLOW_REF);url.searchParams.set("event","workflow_dispatch");url.searchParams.set("per_page","100");
+    const result=await fetch(url,{headers:githubHeaders(token),signal:AbortSignal.timeout(10000)});
+    if(!result.ok)throw Error("run_lookup_failed");
+    const runs=(await result.json()).workflow_runs||[];
+    const run=runs.find(r=>r.display_title==="Knowledge briefing request "+id && r.head_branch===env.WORKFLOW_REF);
+    if(!run)return jsonResponse({ok:true,state:"queued"},200,request,env);
+    if(!Number.isSafeInteger(run.id)||run.id<=0)throw Error("invalid_run");
+    const actions_url="https://github.com/"+repo+"/actions/runs/"+run.id;
+    if(run.status!=="completed")return jsonResponse({ok:true,state:run.status==="in_progress"?"running":"queued",actions_url},200,request,env);
+    if(run.conclusion!=="success")return jsonResponse({ok:true,state:"failed",actions_url},200,request,env);
+    const artifacts=await fetch(actions+"/runs/"+run.id+"/artifacts?per_page=100",{headers:githubHeaders(token),signal:AbortSignal.timeout(10000)});
+    if(!artifacts.ok)throw Error("artifact_lookup_failed");
+    const artifact=((await artifacts.json()).artifacts||[]).find(a=>a.name==="briefing-"+id&&!a.expired&&Number.isSafeInteger(a.id)&&a.id>0);
+    return jsonResponse({ok:true,state:artifact?"completed":"unavailable",actions_url,
+      ...(artifact?{download_url:actions_url+"/artifacts/"+artifact.id,expires_at:artifact.expires_at}:{})},200,request,env);
+  } catch {return jsonResponse({ok:false,error:"briefing_status_unavailable"},503,request,env);}
+}
+
+async function getLibraryKnowledge(request, env) {
+  if (!isAllowedPagesOrigin(request, env) || !(await hasOwnerSession(request, env))) {
+    return jsonResponse({ ok: false, error: "unauthorized" }, 401, request, env);
+  }
+  if (!env.SUMMARY_DB) return jsonResponse({ ok: false, error: "library_unavailable" }, 503, request, env);
+  const url = new URL(request.url);
+  const topic = url.searchParams.get("topic") || "";
+  const dateBasis = url.searchParams.get("date_basis") || "published";
+  const start = url.searchParams.get("start") || "";
+  const end = url.searchParams.get("end") || "";
+  const offset = Number(url.searchParams.get("offset") || "0");
+  const limit = Number(url.searchParams.get("limit") || "50");
+  if (!["published","event"].includes(dateBasis) || (start && !validBriefingDay(start)) || (end && !validBriefingDay(end)) || (start && end && start>end) || topic.length > 100 || !Number.isSafeInteger(offset) || offset < 0 || offset > 100000 ||
+      !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+    return jsonResponse({ ok: false, error: "invalid_request" }, 400, request, env);
+  }
+  // Read only: neither opening nor refreshing the map can initiate upstream
+  // synchronization. Cron populates D1 from persisted repository knowledge.
+  try {
+    if (url.searchParams.get("view") === "topics") {
+      const topicsSql = `WITH topic_rows AS (
+        SELECT DISTINCT s.video_id, json_extract(e.value, '$.id') AS entry_id, t.value AS label
+        FROM summaries s, json_each(s.knowledge_json, '$.entries') e, json_each(e.value, '$.topics') t
+      )`;
+      const result = await env.SUMMARY_DB.prepare(
+        topicsSql + ` SELECT label, COUNT(*) AS entry_count, COUNT(DISTINCT video_id) AS video_count
+         FROM topic_rows WHERE (? = '' OR instr(lower(label), lower(?)) > 0)
+         GROUP BY label ORDER BY entry_count DESC, label LIMIT ? OFFSET ?`
+      ).bind(topic, topic, limit + 1, offset).all();
+      const topics = (result.results || []).slice(0, limit);
+      const labels = JSON.stringify(topics.map(t => t.label));
+      const edges = topics.length > 1 ? await env.SUMMARY_DB.prepare(
+        topicsSql + ` SELECT a.label AS source, b.label AS target, COUNT(*) AS weight
+         FROM topic_rows a JOIN topic_rows b ON a.entry_id = b.entry_id AND a.label < b.label
+         WHERE a.label IN (SELECT value FROM json_each(?)) AND b.label IN (SELECT value FROM json_each(?))
+         GROUP BY a.label, b.label ORDER BY weight DESC, source, target LIMIT 150`
+      ).bind(labels, labels).all() : {results:[]};
+      const coverage = await env.SUMMARY_DB.prepare(
+        "SELECT COUNT(*) AS total, COUNT(CASE WHEN json_type(knowledge_json, '$.entries') = 'array' THEN 1 END) AS indexed FROM summaries"
+      ).first();
+      const sync = await env.SUMMARY_DB.prepare("SELECT checked_at FROM library_sync_state WHERE sync_key = ?").bind("archives").first();
+      return jsonResponse({ok:true, topics, edges:edges.results || [], coverage, synced_at:sync?.checked_at || null,
+        next_offset:(result.results || []).length > limit ? offset + limit : null}, 200, request, env);
+    }
+    const exact = url.searchParams.get("exact") === "1";
+    const topicPredicate = exact ? "t.value = ?" : "instr(lower(t.value), lower(?)) > 0";
+    const timelineDate = dateBasis==="event" ? "json_extract(e.value, '$.event_date')" : "COALESCE(s.upload_date, substr(s.upload_datetime,1,10))";
+    const rows = await env.SUMMARY_DB.prepare(
+       `SELECT s.video_id, s.title, s.video_url, COALESCE(s.upload_date, substr(s.upload_datetime,1,10)) AS published, e.value AS entry_json
+       FROM summaries s, json_each(s.knowledge_json, '$.entries') e
+       WHERE (? = '' OR EXISTS (SELECT 1 FROM json_each(e.value, '$.topics') t WHERE ${topicPredicate}))
+         AND (? = '' OR ${timelineDate} >= ?)
+         AND (? = '' OR ${timelineDate} <= ?)
+       ORDER BY ${timelineDate} IS NULL, ${timelineDate}, s.video_id, json_extract(e.value, '$.id') LIMIT ? OFFSET ?`
+    ).bind(topic, topic, start, start, end, end, limit + 1, offset).all();
+    const items = (rows.results || []).slice(0, limit).map(row => ({
+      ...JSON.parse(row.entry_json), title: row.title, url: row.video_url, published:row.published || null,
+    }));
+    // Filter both endpoints against currently indexed sources; deleted/replaced
+    // archives cannot leave visible dangling edges.
+    const ids = items.map(e => e.id);
+    let relations = [];
+    if (ids.length) {
+      const result = await env.SUMMARY_DB.prepare(
+        `WITH entries AS (SELECT json_extract(e.value,'$.id') AS id FROM summaries s, json_each(s.knowledge_json,'$.entries') e)
+         SELECT DISTINCT r.value AS relation_json FROM summaries s, json_each(s.knowledge_json,'$.relations') r
+         JOIN entries a ON a.id=json_extract(r.value,'$.source')
+         JOIN entries b ON b.id=json_extract(r.value,'$.target')
+         WHERE json_extract(r.value,'$.source') IN (SELECT value FROM json_each(?))
+            OR json_extract(r.value,'$.target') IN (SELECT value FROM json_each(?))
+         LIMIT 1000`
+      ).bind(JSON.stringify(ids), JSON.stringify(ids)).all();
+      relations = (result.results || []).map(row => JSON.parse(row.relation_json));
+    }
+    return jsonResponse({ ok: true, items, relations, next_offset: (rows.results || []).length > limit ? offset + limit : null }, 200, request, env);
+  } catch {
+    return jsonResponse({ ok: false, error: "knowledge_index_unavailable" }, 503, request, env);
+  }
 }
 
 async function getLibraryKeywords(request, env) {
@@ -935,9 +1132,42 @@ async function getLibraryVideo(request, env, videoId) {
   }
   if (!env.SUMMARY_DB) return jsonResponse({ ok: false, error: "library_unavailable" }, 503, request, env);
   const row = await env.SUMMARY_DB.prepare(
-    "SELECT video_id, title, video_url, summarized_at, output_language, summaries_json, keywords_json, channel_name, channel_url, video_language, upload_date, upload_datetime, duration_seconds, transcript_language, transcript_type, transcript_is_auto_translated, summary_formats_json, transcript, reproducibility_json FROM summaries WHERE video_id = ?",
+    "SELECT video_id, title, video_url, summarized_at, output_language, summaries_json, keywords_json, channel_name, channel_url, video_language, upload_date, upload_datetime, duration_seconds, transcript_language, transcript_type, transcript_is_auto_translated, summary_formats_json, transcript, reproducibility_json, knowledge_json FROM summaries WHERE video_id = ?",
   ).bind(videoId).first();
   if (!row) return jsonResponse({ ok: false, error: "not_found" }, 404, request, env);
+  const payload = parseJsonObject(row.knowledge_json);
+  let knowledge = null;
+  if (Array.isArray(payload?.entries)) {
+    // All active edges in either direction, including links added by later videos.
+    const result = await env.SUMMARY_DB.prepare(
+      `WITH entries AS (
+         SELECT s.video_id, s.title, json_extract(e.value,'$.id') AS id,
+                json_extract(e.value,'$.text') AS text
+         FROM summaries s, json_each(s.knowledge_json,'$.entries') e
+       )
+       SELECT DISTINCT json_extract(r.value,'$.source') AS source,
+              json_extract(r.value,'$.target') AS target,
+              json_extract(r.value,'$.relation') AS relation,
+              a.video_id AS source_video_id, a.title AS source_title, a.text AS source_text,
+              b.video_id AS target_video_id, b.title AS target_title, b.text AS target_text
+       FROM summaries s, json_each(s.knowledge_json,'$.relations') r
+       JOIN entries a ON a.id=json_extract(r.value,'$.source')
+       JOIN entries b ON b.id=json_extract(r.value,'$.target')
+       WHERE a.video_id=? OR b.video_id=?
+       ORDER BY source, target, relation LIMIT 1001`
+    ).bind(videoId,videoId).all();
+    const rows = result.results || [];
+    knowledge = {
+      entries:payload.entries,
+      topics:[...new Set(payload.entries.flatMap(e=>e.topics || []))].sort(),
+      relations:rows.slice(0,1000).map(r=>({
+        source:r.source,target:r.target,relation:r.relation,
+        source_entry:{id:r.source,video_id:r.source_video_id,title:r.source_title,text:r.source_text},
+        target_entry:{id:r.target,video_id:r.target_video_id,title:r.target_title,text:r.target_text},
+      })),
+      relations_truncated:rows.length>1000,
+    };
+  }
   return jsonResponse({
     ok: true,
     item: {
@@ -960,6 +1190,7 @@ async function getLibraryVideo(request, env, videoId) {
       summary_formats: parseJsonArray(row.summary_formats_json),
       transcript: row.transcript || "",
       reproducibility: parseJsonObject(row.reproducibility_json),
+      knowledge,
     },
   }, 200, request, env);
 }
@@ -980,7 +1211,7 @@ async function saveLibraryRecord(request, env) {
       !(await verifyArchiveWriteToken(bearer[1], body.request_id, body.video_id, env))) {
     return jsonResponse({ ok: false, error: "unauthorized" }, 401, request, env);
   }
-  return persistLibraryRecord(body, request, env);
+  return persistLibraryRecord({ ...body, knowledge: undefined, archive_sha: null }, request, env);
 }
 
 async function syncLibraryRecord(request, env) {
@@ -1062,6 +1293,8 @@ async function syncLibraryRecord(request, env) {
       transcript: typeof record.transcript === "string" ? record.transcript : "",
       summarized_at: record.summarized_at || null,
       reproducibility: record.reproducibility && typeof record.reproducibility === "object" ? record.reproducibility : {},
+      knowledge: record.knowledge,
+      archive_sha: content.sha || null,
     }, request, env);
     if (!saved.ok) {
       await writeLibrarySyncStatus(run, body.request_id, "library_sync_failed", appToken, env).catch(() => {});
@@ -1132,6 +1365,10 @@ async function persistLibraryRecord(body, request, env) {
   if (!reproducibility || typeof reproducibility !== "object" || Array.isArray(reproducibility) || JSON.stringify(reproducibility).length > 100_000) {
     return jsonResponse({ ok: false, error: "invalid_record" }, 400, request, env);
   }
+  let knowledge;
+  try { knowledge = validateKnowledge(body.knowledge, videoId, body.summaries); }
+  catch { return jsonResponse({ ok: false, error: "invalid_knowledge" }, 400, request, env); }
+  const archiveSha = /^[a-f0-9]{40}$/.test(body.archive_sha || "") ? body.archive_sha : null;
   const keywordRecords = normalizeKeywords(body.keywords);
   const keywords = keywordRecords.map((item) => item.keyword);
   const summarizedAt = typeof body.summarized_at === "string" && Number.isFinite(Date.parse(body.summarized_at))
@@ -1139,11 +1376,11 @@ async function persistLibraryRecord(body, request, env) {
   const now = new Date().toISOString();
   const statements = [
     env.SUMMARY_DB.prepare(
-      "INSERT INTO summaries (video_id, title, video_url, summarized_at, output_language, summaries_json, keywords_json, updated_at, channel_name, video_language, upload_date, upload_datetime, duration_seconds, transcript_language, transcript_type, transcript_is_auto_translated, summary_formats_json, transcript, channel_url, reproducibility_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(video_id) DO UPDATE SET title=excluded.title, video_url=excluded.video_url, summarized_at=excluded.summarized_at, output_language=excluded.output_language, summaries_json=excluded.summaries_json, keywords_json=excluded.keywords_json, updated_at=excluded.updated_at, channel_name=excluded.channel_name, video_language=excluded.video_language, upload_date=excluded.upload_date, upload_datetime=excluded.upload_datetime, duration_seconds=excluded.duration_seconds, transcript_language=excluded.transcript_language, transcript_type=excluded.transcript_type, transcript_is_auto_translated=excluded.transcript_is_auto_translated, summary_formats_json=excluded.summary_formats_json, transcript=excluded.transcript, channel_url=excluded.channel_url, reproducibility_json=excluded.reproducibility_json",
+      "INSERT INTO summaries (video_id, title, video_url, summarized_at, output_language, summaries_json, keywords_json, updated_at, channel_name, video_language, upload_date, upload_datetime, duration_seconds, transcript_language, transcript_type, transcript_is_auto_translated, summary_formats_json, transcript, channel_url, reproducibility_json, archive_sha, knowledge_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(video_id) DO UPDATE SET title=excluded.title, video_url=excluded.video_url, summarized_at=excluded.summarized_at, output_language=excluded.output_language, summaries_json=excluded.summaries_json, keywords_json=excluded.keywords_json, updated_at=excluded.updated_at, channel_name=excluded.channel_name, video_language=excluded.video_language, upload_date=excluded.upload_date, upload_datetime=excluded.upload_datetime, duration_seconds=excluded.duration_seconds, transcript_language=excluded.transcript_language, transcript_type=excluded.transcript_type, transcript_is_auto_translated=excluded.transcript_is_auto_translated, summary_formats_json=excluded.summary_formats_json, transcript=excluded.transcript, channel_url=excluded.channel_url, reproducibility_json=excluded.reproducibility_json, archive_sha=excluded.archive_sha, knowledge_json=excluded.knowledge_json",
     ).bind(videoId, body.title.trim(), canonicalUrl, summarizedAt, body.output_language, JSON.stringify(body.summaries), JSON.stringify(keywords), now,
       body.channel || null, body.video_language || null, body.upload_date || null, body.upload_datetime || null,
       body.duration_seconds ?? null, body.transcript_language || null, body.transcript_type || null,
-      body.transcript_is_auto_translated ? 1 : 0, JSON.stringify(summaryFormats), body.transcript || "", body.channel_url || null, JSON.stringify(reproducibility)),
+      body.transcript_is_auto_translated ? 1 : 0, JSON.stringify(summaryFormats), body.transcript || "", body.channel_url || null, JSON.stringify(reproducibility), archiveSha, JSON.stringify(knowledge)),
     ...keywordRecords.map(({ keyword, normalized }) => env.SUMMARY_DB.prepare(
       "INSERT OR IGNORE INTO library_keywords (normalized, keyword) VALUES (?, ?)",
     ).bind(normalized, keyword)),

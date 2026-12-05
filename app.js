@@ -258,6 +258,7 @@
   function setAuthenticated(token, expiresAt) {
     sessionToken = token;
     document.getElementById("library-tab").disabled = false;
+    document.getElementById("knowledge-tab").disabled = false;
     sessionExpiresAt = expiresAt;
     signInButton.hidden = true;
     document.getElementById("sign-in-note").hidden = true;
@@ -288,29 +289,26 @@
     try {
       const headers = {Authorization:`Bearer ${token}`};
       const started = await nativeFetch(`${bridgeOrigin}/api/runner-status`, {method:"POST",headers,cache:"no-store"});
-      if (!started.ok) throw new Error(`HTTP ${started.status} ${started.statusText}`);
-      const probe = await started.json();
-      if (!probe.ok || probe.state === "unavailable" || !/^[a-f0-9]{32}$/.test(probe.probe_id || "")) throw new Error("probe unavailable");
-      const deadline = Date.now() + 10000;
-      while (Date.now() < deadline) {
-        await new Promise(resolve => setTimeout(resolve, 1000));
-        const url = new URL(`${bridgeOrigin}/api/runner-status`);
-        url.searchParams.set("probe_id", probe.probe_id);
-        const response = await nativeFetch(url, {headers,cache:"no-store"});
-        if (!response.ok) throw new Error(`HTTP ${response.status} ${response.statusText}`);
-        const result = await response.json();
-        if (!result.ok || result.state === "unavailable") throw new Error("probe status unavailable");
-        if (result.state === "online") {
-          status.textContent = "Windows runner: online";
-          status.dataset.state = "ready";
-          status.title = "The Windows runner accepted its status probe and is ready to process requests.";
-          return;
-        }
-        if (!["checking", "queued"].includes(result.state)) throw new Error("Invalid runner status response.");
+      const result = await started.json().catch(() => ({}));
+      if (!started.ok || !result.ok) throw new Error(`HTTP ${started.status}: ${result.error || ""} ${result.message || started.statusText}`.trim());
+      if (sessionToken !== token) return;
+      if (!["online", "busy", "offline"].includes(result.state)) throw new Error("Invalid runner status response");
+      const checkedAt = result.checked_at ? new Date(result.checked_at).toLocaleTimeString() : "just now";
+      if (result.state === "online") {
+        status.textContent = "Windows runner: online";
+        status.dataset.state = "ready";
+        status.title = `GitHub reports the self-hosted runner online and available. Checked ${checkedAt}.`;
+        return;
       }
-      status.textContent = "Windows runner: offline or busy";
-      status.dataset.state = "error";
-      status.title = "GitHub Actions queued the runner probe but no Windows runner accepted it. Start the PC and its GitHub Actions runner app, or wait for a current job to finish.";
+      if (result.state === "busy") {
+        status.textContent = "Windows runner: busy";
+        status.dataset.state = "checking";
+        status.title = `GitHub reports the self-hosted runner online but running a job. Checked ${checkedAt}.`;
+      } else {
+        status.textContent = "Windows runner: offline";
+        status.dataset.state = "error";
+        status.title = `GitHub reports no online runner with the youtube-summarizer label. Checked ${checkedAt}.`;
+      }
       runnerInfoLink.hidden = false;
     } catch (error) {
       const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
@@ -324,6 +322,13 @@
   function clearSession(message = "", showAsError = false) {
     sessionToken = null;
     sessionExpiresAt = 0;
+    resetKnowledge();
+    libraryDetailEpoch++;
+    document.getElementById("library-video-knowledge").replaceChildren();
+    if(libraryDetail.open)libraryDetail.close();
+    document.getElementById("knowledge-tab").disabled = true;
+    document.getElementById("library-tab").disabled = true;
+    activateDashboardTab(requestTab);
     setFormLocked(trackingJob);
     updateRetryControls();
     speechControlsLocked = true;
@@ -826,6 +831,7 @@
   signInButton.addEventListener("click", startSignIn);
   const selectedHistory = new Set();
   let libraryItems = [];
+  let libraryKeywordsLoaded = false;
   let libraryLoadedAt = 0;
   let libraryHasLoaded = false;
   let libraryLoading = false;
@@ -850,6 +856,30 @@
     resendLibrary.disabled = !count || libraryLoading;
     deleteLibraryButton.disabled = !count || libraryLoading;
     deleteLibraryButton.textContent = count ? `Delete selected (${count})` : "Delete selected";
+  }
+
+  function showLibraryDeleteProgress(message, actionsUrl = "", loading = false) {
+    libraryFeedback.replaceChildren();
+    if (loading) {
+      const spinner = document.createElement("span");
+      spinner.className = "spinner";
+      spinner.setAttribute("aria-hidden", "true");
+      libraryFeedback.append(spinner, document.createTextNode(" "));
+    }
+    libraryFeedback.append(document.createTextNode(message));
+    if (actionsUrl) {
+      try {
+        const url = new URL(actionsUrl);
+        if (url.protocol === "https:" && url.hostname === "github.com") {
+          const link = document.createElement("a");
+          link.href = url.href;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          link.textContent = " Open Actions";
+          libraryFeedback.append(link);
+        }
+      } catch { /* Keep the status visible when a malformed Actions URL is returned. */ }
+    }
   }
 
   function displayDate(value) {
@@ -976,9 +1006,14 @@
       check.addEventListener("change", () => { if (check.checked) selectedLibraryKeywords.add(keyword); else selectedLibraryKeywords.delete(keyword); libraryKeywordToggle.textContent = selectedLibraryKeywords.size ? `${selectedLibraryKeywords.size} selected` : "All keywords"; clear.disabled = selectedLibraryKeywords.size === 0; renderLibrary(); });
       label.append(check, document.createTextNode(keyword)); libraryKeywordFilter.append(label);
     }
+    libraryKeywordsLoaded = true;
     libraryKeywordToggle.textContent = selectedLibraryKeywords.size ? `${selectedLibraryKeywords.size} selected` : "All keywords";
   }
+  let libraryDetailEpoch = 0;
   async function openLibraryDetail(videoId) {
+    const epoch = ++libraryDetailEpoch, token = sessionToken;
+    selectLibraryDetailTab("library-notes-tab");
+    document.getElementById("library-video-knowledge").textContent = "Loading saved knowledge…";
     const title = document.getElementById("library-detail-title");
     title.textContent = "Loading video…";
     document.getElementById("library-transcript").textContent = "";
@@ -991,6 +1026,7 @@
       const response = await backendFetch(`${bridgeOrigin}/api/library/video/${encodeURIComponent(videoId)}`, {headers:{Authorization:`Bearer ${sessionToken}`},cache:"no-store"});
       const result = await response.json();
       if (!response.ok || !result.ok) throw new Error(result.error || "library_video_unavailable");
+      if (epoch !== libraryDetailEpoch || token !== sessionToken || !libraryDetail.open) return;
       const item = result.item;
       title.textContent = item.title;
       const watch = document.getElementById("library-watch-link"); watch.href = item.url;
@@ -1022,7 +1058,10 @@
         section.append(heading,content); summaries.append(section);
       }
       renderReproducibility(item.reproducibility || {});
+      renderVideoKnowledge(item.knowledge);
     } catch {
+      if (epoch !== libraryDetailEpoch || token !== sessionToken || !libraryDetail.open) return;
+      document.getElementById("library-video-knowledge").textContent = "Could not load saved knowledge.";
       title.textContent = "Could not load this video";
       document.getElementById("library-transcript").textContent = "Reopen the Learning bank and try again.";
     }
@@ -1055,15 +1094,75 @@
     root.append(list);
   }
   document.getElementById("close-library-detail").addEventListener("click", () => libraryDetail.close());
+  libraryDetail.addEventListener("close",()=>{libraryDetailEpoch++;document.getElementById("library-video-knowledge").replaceChildren();});
   librarySearch.addEventListener("input", renderLibrary);
   libraryKeywordToggle.addEventListener("click", () => { const opened = libraryKeywordToggle.getAttribute("aria-expanded") === "true"; libraryKeywordToggle.setAttribute("aria-expanded", String(!opened)); libraryKeywordFilter.hidden = opened; });
   document.addEventListener("click", (event) => { if (!event.target.closest(".library-keyword-control")) { libraryKeywordToggle.setAttribute("aria-expanded","false"); libraryKeywordFilter.hidden = true; } });
-  for (const [tabId,panelId] of [["library-notes-tab","library-notes-panel"],["library-trace-tab","library-trace-panel"]]) {
-    document.getElementById(tabId).addEventListener("click", () => {
-      for (const [otherTab,otherPanel] of [["library-notes-tab","library-notes-panel"],["library-trace-tab","library-trace-panel"]]) {
-        const selected = otherTab === tabId; document.getElementById(otherTab).setAttribute("aria-selected",String(selected)); document.getElementById(otherTab).tabIndex = selected ? 0 : -1; document.getElementById(otherPanel).hidden = !selected;
-      }
+  const libraryDetailTabs = [["library-notes-tab","library-notes-panel"],["library-trace-tab","library-trace-panel"],["library-knowledge-tab","library-knowledge-panel"]];
+  function selectLibraryDetailTab(tabId) {
+    for (const [otherTab,otherPanel] of libraryDetailTabs) {
+      const selected = otherTab === tabId;
+      document.getElementById(otherTab).setAttribute("aria-selected",String(selected));
+      document.getElementById(otherTab).tabIndex = selected ? 0 : -1;
+      document.getElementById(otherPanel).hidden = !selected;
+    }
+  }
+  for (const [tabId] of libraryDetailTabs) {
+    const button=document.getElementById(tabId);
+    button.addEventListener("click",()=>selectLibraryDetailTab(tabId));
+    button.addEventListener("keydown",event=>{
+      if(!["ArrowLeft","ArrowRight","Home","End"].includes(event.key))return;
+      event.preventDefault();
+      const index=libraryDetailTabs.findIndex(([id])=>id===tabId);
+      const next=event.key==="Home"?0:event.key==="End"?libraryDetailTabs.length-1:(index+(event.key==="ArrowRight"?1:-1)+libraryDetailTabs.length)%libraryDetailTabs.length;
+      const target=libraryDetailTabs[next][0];
+      selectLibraryDetailTab(target);document.getElementById(target).focus();
     });
+  }
+  function renderVideoKnowledge(knowledge) {
+    const root=document.getElementById("library-video-knowledge");
+    root.replaceChildren();
+    if(!knowledge || !Array.isArray(knowledge.entries)){
+      root.textContent="This archive has not been enriched yet. Knowledge is prepared during summarization or historical backfill, never when you open this tab.";
+      return;
+    }
+    const add=(parent,tag,text,className="")=>{
+      const element=document.createElement(tag);element.textContent=text;
+      if(className)element.className=className;
+      parent.append(element);return element;
+    };
+    add(root,"h3","Canonical topics ("+(knowledge.topics||[]).length+")");
+    const chips=add(root,"div","","library-detail-keywords");
+    for(const topic of knowledge.topics||[])add(chips,"span",topic,"library-keyword-chip");
+    if(!knowledge.topics?.length)add(chips,"span","No topics extracted.");
+    for(const [kind,label] of [["claim","Claims"],["event","Events"],["insight","Insights"]]){
+      const entries=knowledge.entries.filter(entry=>entry.kind===kind);
+      add(root,"h3",label+" ("+entries.length+")");
+      if(!entries.length){add(root,"p","None extracted.","knowledge-caption");continue;}
+      for(const entry of entries){
+        const article=add(root,"article","","knowledge-entry");
+        add(article,"strong",entry.text);
+        add(article,"p",(entry.topics||[]).join(" · "),"knowledge-caption");
+        if(entry.event_date)add(article,"p","Event date: "+entry.event_date,"knowledge-caption");
+        add(article,"blockquote",entry.evidence||"");
+        add(article,"p","Source summary: "+(entry.summary_format||"unknown"),"knowledge-caption");
+      }
+    }
+    const relations=knowledge.relations||[];
+    add(root,"h3","Cross-video relationships ("+relations.length+(knowledge.relations_truncated?"+":"")+")");
+    if(!relations.length)add(root,"p","No active cross-video links yet.","knowledge-caption");
+    for(const edge of relations){
+      const article=add(root,"article","","knowledge-entry");
+      add(article,"strong",edge.relation);
+      for(const [label,entry] of [["Source",edge.source_entry],["Target",edge.target_entry]]){
+        if(!entry)continue;
+        add(article,"p",label+": "+(entry.text||""));
+        if(/^[A-Za-z0-9_-]{11}$/.test(entry.video_id||"")){
+          const link=add(article,"a",entry.title||entry.video_id);
+          link.href="https://www.youtube.com/watch?v="+entry.video_id;link.target="_blank";link.rel="noopener noreferrer";
+        }
+      }
+    }
   }
   for (const button of document.querySelectorAll("[data-library-sort]")) {
     const header = button.closest("th"); header.dataset.sortField = button.dataset.librarySort;
@@ -1087,17 +1186,19 @@
     libraryFeedback.textContent = libraryItems.length ? "Refreshing saved videos…" : "Loading saved videos…";
     try {
       const updatedItems = [];
-      let offset = 0;
-      let nextOffset = offset;
-      while (nextOffset !== null) {
-        const syncParam = forceSync && nextOffset === 0 ? "&refresh=1" : "";
-        const response = await backendFetch(`${bridgeOrigin}/api/library?offset=${nextOffset}&limit=100${syncParam}`, {headers:{Authorization:`Bearer ${sessionToken}`},cache:"no-store"});
-        const result = await response.json();
-        if (!response.ok || !result.ok) throw new Error(result.error || "library_unavailable");
-        updatedItems.push(...result.items);
-        nextOffset = result.next_offset;
-      }
-      try { await loadLibraryKeywords(); } catch { /* The videos remain usable if keyword options cannot load. */ }
+      const fetchItems = async () => {
+        let nextOffset = 0;
+        while (nextOffset !== null) {
+          const syncParam = forceSync && nextOffset === 0 ? "&refresh=1" : "";
+          const response = await backendFetch(`${bridgeOrigin}/api/library?offset=${nextOffset}&limit=100${syncParam}`, {headers:{Authorization:`Bearer ${sessionToken}`},cache:"no-store"});
+          const result = await response.json();
+          if (!response.ok || !result.ok) throw new Error(result.error || "library_unavailable");
+          updatedItems.push(...result.items);
+          nextOffset = result.next_offset;
+        }
+      };
+      const keywordPromise = (!libraryKeywordsLoaded || forceSync) ? loadLibraryKeywords().catch(() => {}) : Promise.resolve();
+      await Promise.all([fetchItems(), keywordPromise]);
       libraryItems = updatedItems;
       libraryLoadedAt = Date.now();
       libraryHasLoaded = true;
@@ -1116,15 +1217,240 @@
   const libraryTab = document.getElementById("library-tab");
   const requestTab = document.getElementById("request-tab");
   const requestPanel = document.getElementById("request-panel");
+  const knowledgeTab = document.getElementById("knowledge-tab");
+  const knowledgePanel = document.getElementById("knowledge-panel");
   function activateDashboardTab(tab) {
-    const showLibrary = tab === libraryTab;
-    libraryPanel.hidden = !showLibrary;
-    requestPanel.hidden = showLibrary;
-    libraryTab.setAttribute("aria-selected", String(showLibrary));
-    requestTab.setAttribute("aria-selected", String(!showLibrary));
-    libraryTab.tabIndex = showLibrary ? 0 : -1;
-    requestTab.tabIndex = showLibrary ? -1 : 0;
+    for (const [button, panel] of [[requestTab, requestPanel], [libraryTab, libraryPanel], [knowledgeTab, knowledgePanel]]) {
+      const selected = button === tab;
+      panel.hidden = !selected;
+      button.setAttribute("aria-selected", String(selected));
+      button.tabIndex = selected ? 0 : -1;
+    }
   }
+
+  const knowledge = {
+    topicOffset: 0, nextTopic: null, query: "", selected: "", nextEntry: null,
+    topics: [], edges: [], entries: [], relations: [], overviewEpoch: 0, detailEpoch: 0,
+  };
+  const knowledgeEl = id => document.getElementById(id);
+  const topicPageSize = 16;
+  let briefingId = null, briefingEpoch = 0, briefingBusy = false;
+  function resetKnowledge() {
+    briefingEpoch++; briefingId=null; briefingBusy=false;
+    knowledgeEl("briefing-status").replaceChildren(); knowledgeEl("briefing-check").hidden=true; knowledgeEl("briefing-submit").disabled=false;
+    knowledgeEl("knowledge-start").value=""; knowledgeEl("knowledge-end").value=""; knowledgeEl("knowledge-date-basis").value="published";
+    knowledge.overviewEpoch++;
+    knowledge.detailEpoch++;
+    Object.assign(knowledge, {topicOffset:0,nextTopic:null,query:"",selected:"",nextEntry:null,topics:[],edges:[],entries:[],relations:[]});
+    for (const id of ["knowledge-graph","knowledge-topics","knowledge-entries","knowledge-relations","knowledge-feedback","knowledge-coverage","knowledge-detail-heading","knowledge-detail-status"]) knowledgeEl(id).replaceChildren();
+    knowledgeEl("knowledge-search").value = "";
+    knowledgeEl("knowledge-detail").hidden = true;
+    knowledgeEl("knowledge-more").hidden = true;
+    knowledgeEl("knowledge-prev").disabled = true;
+    knowledgeEl("knowledge-next").disabled = true;
+    knowledgeEl("refresh-knowledge").disabled = false;
+  }
+  async function knowledgeRequest(params, token) {
+    const url = new URL(bridgeOrigin + "/api/library/knowledge");
+    for (const [key,value] of Object.entries(params)) url.searchParams.set(key, String(value));
+    const response = await backendFetch(url.href, {headers:{Authorization:"Bearer " + token},cache:"no-store"});
+    const result = await response.json();
+    if (!response.ok || !result.ok) throw new Error(result.error || "knowledge_index_unavailable");
+    return result;
+  }
+  function svgNode(name, attrs, value) {
+    const el = document.createElementNS("http://www.w3.org/2000/svg", name);
+    for (const [key,val] of Object.entries(attrs)) el.setAttribute(key, String(val));
+    if (value !== undefined) el.textContent = value;
+    return el;
+  }
+  function renderKnowledgeTopics() {
+    const graph = knowledgeEl("knowledge-graph"), list = knowledgeEl("knowledge-topics");
+    graph.replaceChildren(); list.replaceChildren();
+    const positions = new Map(), count = knowledge.topics.length;
+    knowledge.topics.forEach((topic,i) => {
+      const angle = 2 * Math.PI * i / Math.max(count,1) - Math.PI / 2;
+      positions.set(topic.label, count === 1 ? [380,255] : [380+260*Math.cos(angle),255+190*Math.sin(angle)]);
+    });
+    for (const edge of knowledge.edges) {
+      const a=positions.get(edge.source), b=positions.get(edge.target);
+      if (!a || !b) continue;
+      graph.append(svgNode("line",{x1:a[0],y1:a[1],x2:b[0],y2:b[1],class:"knowledge-edge","stroke-width":Math.min(5,1+Math.log2(Math.max(1,edge.weight)))}));
+    }
+    for (const topic of knowledge.topics) {
+      const [x,y]=positions.get(topic.label);
+      const active=topic.label===knowledge.selected;
+      const group=svgNode("g",{class:"knowledge-node"+(active?" active":""),role:"button",tabindex:0,"aria-label":topic.label+", "+topic.entry_count+" entries","aria-pressed":String(active)});
+      group.append(svgNode("title",{},topic.label+" — "+topic.entry_count+" entries"));
+      group.append(svgNode("circle",{cx:x,cy:y,r:Math.min(23,10+Math.sqrt(topic.entry_count)*2)}));
+      group.append(svgNode("text",{x,y:y+38,"text-anchor":"middle"},topic.label.length>20?topic.label.slice(0,19)+"…":topic.label));
+      group.addEventListener("click",()=>void selectKnowledgeTopic(topic.label));
+      group.addEventListener("keydown",event=>{if(event.key==="Enter"||event.key===" "){event.preventDefault();void selectKnowledgeTopic(topic.label);}});
+      graph.append(group);
+      const button=document.createElement("button");
+      button.type="button"; button.className="knowledge-topic";
+      button.setAttribute("aria-pressed",String(active));
+      button.textContent=topic.label+" · "+topic.entry_count+" entries";
+      button.addEventListener("click",()=>void selectKnowledgeTopic(topic.label));
+      list.append(button);
+    }
+    knowledgeEl("knowledge-prev").disabled=knowledge.topicOffset===0;
+    knowledgeEl("knowledge-next").disabled=knowledge.nextTopic===null;
+  }
+  async function loadKnowledgeOverview(offset=0, refresh=false) {
+    if (!ensureSession()) return;
+    const token=sessionToken, epoch=++knowledge.overviewEpoch;
+    knowledgeEl("knowledge-feedback").textContent="Loading knowledge topics…";
+    knowledgeEl("refresh-knowledge").disabled=true;
+    try {
+      const result=await knowledgeRequest({view:"topics",topic:knowledge.query,offset,limit:topicPageSize,refresh:refresh?1:0},token);
+      if(token!==sessionToken||epoch!==knowledge.overviewEpoch)return;
+      knowledge.topics=result.topics; knowledge.edges=result.edges;
+      knowledge.topicOffset=offset; knowledge.nextTopic=result.next_offset;
+      const coverage=result.coverage||{};
+      knowledgeEl("knowledge-coverage").textContent=String(coverage.indexed??0)+" of "+String(coverage.total??0)+" archived videos indexed.";
+      renderKnowledgeTopics();
+      knowledgeEl("knowledge-feedback").textContent=result.topics.length?"":"No matching topics. Knowledge appears after archives are enriched.";
+    } catch(error) {
+      if(token===sessionToken&&epoch===knowledge.overviewEpoch){
+        knowledgeEl("knowledge-feedback").textContent="Knowledge map could not be loaded ("+error.message+"). Refresh to retry.";
+      }
+    } finally {if(token===sessionToken&&epoch===knowledge.overviewEpoch)knowledgeEl("refresh-knowledge").disabled=false;}
+  }
+  function renderKnowledgeEntries() {
+    const container=knowledgeEl("knowledge-entries");
+    container.replaceChildren();
+    for(const entry of knowledge.entries){
+      const article=document.createElement("article");article.className="knowledge-entry";
+      const heading=document.createElement("strong");heading.textContent=entry.kind.toUpperCase()+" — "+entry.text;
+      const evidence=document.createElement("blockquote");evidence.textContent=entry.evidence;
+      const source=document.createElement("a");
+      source.textContent=entry.title||entry.video_id;source.target="_blank";source.rel="noopener noreferrer";
+      if(/^[A-Za-z0-9_-]{11}$/.test(entry.video_id))source.href="https://www.youtube.com/watch?v="+entry.video_id;
+      const published=document.createElement("p");published.className="knowledge-caption";published.textContent="Source published: "+(entry.published||"Unknown")+" · Event date: "+(entry.event_date||"Unknown");
+      article.append(heading,published,evidence,source);
+      container.append(article);
+    }
+    const names=new Map(knowledge.entries.map(e=>[e.id,e.text]));
+    const relations=knowledgeEl("knowledge-relations");relations.replaceChildren();
+    for(const edge of knowledge.relations){
+      const line=document.createElement("p");
+      line.textContent=(names.get(edge.source)||"Entry outside loaded page")+" — "+edge.relation+" — "+(names.get(edge.target)||"Entry outside loaded page");
+      relations.append(line);
+    }
+    if(!knowledge.relations.length)relations.textContent="No linked entries in this selection.";
+    knowledgeEl("knowledge-detail-status").textContent=knowledge.entries.length+" entries loaded.";
+    knowledgeEl("knowledge-more").hidden=knowledge.nextEntry===null;
+  }
+  async function loadKnowledgeEntries(offset=0) {
+    if(!ensureSession()||!knowledge.selected)return;
+    const token=sessionToken, topic=knowledge.selected, epoch=++knowledge.detailEpoch;
+    knowledgeEl("knowledge-detail-status").textContent="Loading entries…";
+    knowledgeEl("knowledge-more").disabled=true;
+    try {
+      const result=await knowledgeRequest({topic,exact:1,offset,limit:50,start:knowledgeEl("knowledge-start").value,end:knowledgeEl("knowledge-end").value,date_basis:knowledgeEl("knowledge-date-basis").value},token);
+      if(token!==sessionToken||epoch!==knowledge.detailEpoch)return;
+      const entries=new Map((offset?knowledge.entries:[]).map(e=>[e.id,e]));
+      for(const entry of result.items)entries.set(entry.id,entry);
+      knowledge.entries=[...entries.values()];
+      const edges=new Map((offset?knowledge.relations:[]).map(e=>[e.source+":"+e.target+":"+e.relation,e]));
+      for(const edge of result.relations)edges.set(edge.source+":"+edge.target+":"+edge.relation,edge);
+      knowledge.relations=[...edges.values()];
+      knowledge.nextEntry=result.next_offset;
+      renderKnowledgeEntries();
+    }catch(error){if(token===sessionToken&&epoch===knowledge.detailEpoch)knowledgeEl("knowledge-detail-status").textContent="Could not load entries. Select the topic again to retry.";}
+    finally{if(token===sessionToken&&epoch===knowledge.detailEpoch)knowledgeEl("knowledge-more").disabled=false;}
+  }
+  async function selectKnowledgeTopic(topic) {
+    knowledge.selected=topic;knowledge.entries=[];knowledge.relations=[];knowledge.nextEntry=null;
+    knowledgeEl("knowledge-detail").hidden=false;
+    knowledgeEl("knowledge-detail-heading").textContent=topic;
+    knowledgeEl("knowledge-entries").replaceChildren();knowledgeEl("knowledge-relations").replaceChildren();
+    knowledgeEl("knowledge-more").hidden=true;
+    renderKnowledgeTopics();
+    await loadKnowledgeEntries();
+  }
+  knowledgeTab.addEventListener("click",()=>{if(!ensureSession())return;activateDashboardTab(knowledgeTab);void loadKnowledgeOverview(knowledge.topicOffset);});
+  knowledgeEl("knowledge-search-form").addEventListener("submit",event=>{event.preventDefault();knowledge.query=knowledgeEl("knowledge-search").value.trim();void loadKnowledgeOverview();});
+  knowledgeEl("refresh-knowledge").addEventListener("click",async()=>{await loadKnowledgeOverview(0,true);if(knowledge.selected)await selectKnowledgeTopic(knowledge.selected);});
+  knowledgeEl("knowledge-prev").addEventListener("click",()=>void loadKnowledgeOverview(Math.max(0,knowledge.topicOffset-topicPageSize)));
+  knowledgeEl("knowledge-next").addEventListener("click",()=>{if(knowledge.nextTopic!==null)void loadKnowledgeOverview(knowledge.nextTopic);});
+  knowledgeEl("knowledge-more").addEventListener("click",()=>{if(knowledge.nextEntry!==null)void loadKnowledgeEntries(knowledge.nextEntry);});
+  knowledgeEl("knowledge-apply-dates").addEventListener("click",()=>{if(knowledge.selected)void selectKnowledgeTopic(knowledge.selected);});
+  knowledgeEl("knowledge-semantic-query").addEventListener("click",()=>{
+    if(!ensureSession())return;
+    const query=knowledgeEl("knowledge-search").value.trim();
+    if(!query||query.length>100){knowledgeEl("knowledge-feedback").textContent="Enter a search query of 1–100 characters.";return;}
+    knowledge.detailEpoch++;
+    knowledge.selected=query;knowledge.entries=[];knowledge.relations=[];knowledge.nextEntry=null;
+    knowledgeEl("knowledge-detail").hidden=false;
+    knowledgeEl("knowledge-detail-heading").textContent=query;
+    knowledgeEl("knowledge-detail-status").textContent="Semantic scope will be resolved by the Windows runner when generating the briefing.";
+    knowledgeEl("knowledge-entries").replaceChildren();knowledgeEl("knowledge-relations").replaceChildren();
+    knowledgeEl("knowledge-more").hidden=true;
+    knowledgeEl("briefing-related").checked=true;
+    renderKnowledgeTopics();
+  });
+  function briefingMessage(message, link, label) {
+    const status=knowledgeEl("briefing-status");
+    status.replaceChildren(document.createTextNode(message));
+    if(link){
+      try{
+        const url=new URL(link);
+        if(url.protocol==="https:"&&url.hostname==="github.com"&&url.pathname.startsWith("/leweex95/youtubesum/actions/")){
+          const a=document.createElement("a");a.href=url.href;a.target="_blank";a.rel="noopener noreferrer";a.textContent=label||"Open Actions";status.append(document.createTextNode(" "),a);
+        }
+      }catch{}
+    }
+  }
+  async function checkBriefing() {
+    if(!ensureSession()||!briefingId)return;
+    const token=sessionToken, id=briefingId, epoch=++briefingEpoch;
+    knowledgeEl("briefing-check").disabled=true;
+    try{
+      const response=await backendFetch(bridgeOrigin+"/api/library/briefing/"+id,{headers:{Authorization:"Bearer "+token},cache:"no-store"});
+      const result=await response.json();
+      if(token!==sessionToken||epoch!==briefingEpoch)return;
+      if(!response.ok||!result.ok)throw Error(result.error||"status unavailable");
+      if(result.state==="completed"){
+        briefingMessage("Briefing ready. Private ZIP contains the summary, source manifest and MP3 if requested.",result.download_url,"Download briefing");
+        knowledgeEl("briefing-check").hidden=true;briefingBusy=false;
+      }else if(["failed","unavailable"].includes(result.state)){
+        briefingMessage("Briefing "+result.state+".",result.actions_url);knowledgeEl("briefing-check").hidden=true;briefingBusy=false;
+      }else{
+        briefingMessage("Briefing "+result.state+". Check status after the runner has processed it.",result.actions_url);knowledgeEl("briefing-check").hidden=false;
+      }
+    }catch(error){if(token===sessionToken&&epoch===briefingEpoch)briefingMessage("Could not verify briefing status: "+error.message);}
+    finally{if(token===sessionToken&&epoch===briefingEpoch){knowledgeEl("briefing-check").disabled=false;knowledgeEl("briefing-submit").disabled=briefingBusy;}}
+  }
+  knowledgeEl("briefing-check").addEventListener("click",()=>void checkBriefing());
+  knowledgeEl("briefing-form").addEventListener("submit",async event=>{
+    event.preventDefault();
+    if(!ensureSession()||!knowledge.selected||briefingBusy)return;
+    const token=sessionToken, epoch=++briefingEpoch;
+    const body={topic:knowledge.selected,start:knowledgeEl("knowledge-start").value,end:knowledgeEl("knowledge-end").value,
+      date_basis:knowledgeEl("knowledge-date-basis").value,minutes:Number(knowledgeEl("briefing-minutes").value),language:knowledgeEl("briefing-language").value,
+      related:knowledgeEl("briefing-related").checked,audio:knowledgeEl("briefing-audio").checked};
+    if(body.start&&body.end&&body.start>body.end){briefingMessage("Invalid date range.");return;}
+    briefingBusy=true;knowledgeEl("briefing-submit").disabled=true;knowledgeEl("briefing-check").hidden=true;briefingId=null;
+    briefingMessage("Submitting briefing request…");
+    try{
+      const response=await backendFetch(bridgeOrigin+"/api/library/briefing",{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify(body)});
+      const result=await response.json();
+      if(token!==sessionToken||epoch!==briefingEpoch)return;
+      if(!response.ok||!result.ok||!(/^[a-f0-9]{32}$/).test(result.request_id))throw Error(result.error||"dispatch unconfirmed");
+      briefingId=result.request_id;knowledgeEl("briefing-check").hidden=false;
+      briefingMessage("Briefing queued on Windows runner.",result.actions_url);
+    }catch(error){if(token===sessionToken&&epoch===briefingEpoch){briefingBusy=false;knowledgeEl("briefing-submit").disabled=false;briefingMessage("Briefing submission could not be confirmed: "+error.message+". Check Actions before retrying.");}}
+  });
+  document.querySelector(".dashboard-tabs")?.addEventListener("keydown",event=>{
+    if(!["ArrowLeft","ArrowRight","Home","End"].includes(event.key))return;
+    const tabs=[requestTab,libraryTab,knowledgeTab].filter(tab=>!tab.disabled);
+    const index=tabs.indexOf(event.target);if(index<0)return;
+    event.preventDefault();
+    const next=event.key==="Home"?0:event.key==="End"?tabs.length-1:(index+(event.key==="ArrowRight"?1:-1)+tabs.length)%tabs.length;
+    tabs[next].focus();tabs[next].click();
+  });
   libraryTab.addEventListener("click", () => {
     if (!ensureSession()) return;
     activateDashboardTab(libraryTab);
@@ -1156,9 +1482,11 @@
       const result = await response.json();
       actionsUrl = result.actions_url || "";
       if (!response.ok || !result.request_id) throw new Error(result.error || "delete_workflow_dispatch_failed");
+      libraryDeleteDialog.close();
+      showLibraryDeleteProgress("Deletion accepted by GitHub Actions. Waiting for the repository commit…", actionsUrl, true);
       let completed = false;
-      for (let attempt = 0; attempt < 120; attempt += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 3000));
+      for (let attempt = 0; attempt < 90; attempt += 1) {
+        if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 2000));
         const statusResponse = await backendFetch(`${bridgeOrigin}/api/library/delete/${encodeURIComponent(result.request_id)}`, {
           headers:{Authorization:`Bearer ${sessionToken}`},
         });
@@ -1166,35 +1494,27 @@
         actionsUrl = status.actions_url || actionsUrl;
         if (!statusResponse.ok || status.state === "failed") throw new Error(status.error || "repository_delete_failed");
         if (status.state === "completed") { completed = true; break; }
-        libraryFeedback.textContent = status.state === "in_progress"
-          ? "The repository is committing the permanent deletion…"
-          : "Deletion is queued in private Actions…";
+        showLibraryDeleteProgress(status.state === "in_progress"
+          ? "GitHub is committing the permanent deletion…"
+          : "Deletion is queued in private Actions…", actionsUrl, true);
       }
       if (!completed) throw new Error("delete_workflow_timeout");
+      resetKnowledge();
       const deletedIds = new Set(ids);
       libraryItems = libraryItems.filter((item) => !deletedIds.has(item.video_id));
       for (const id of deletedIds) selectedHistory.delete(id);
       renderLibrary();
-      libraryDeleteDialog.close();
-      libraryFeedback.textContent = `${ids.length} ${ids.length === 1 ? "video" : "videos"} permanently deleted from the repository and Learning bank.`;
+      showLibraryDeleteProgress(`${ids.length} ${ids.length === 1 ? "video" : "videos"} permanently deleted from the repository and Learning bank.`, actionsUrl);
       try { await loadLibraryKeywords(); } catch { /* Deletion is complete even if filters need a reload. */ }
     } catch (error) {
       const message = error.message === "unauthorized"
         ? "Your sign-in expired. Sign in again before deleting."
         : error.message === "delete_workflow_unavailable"
           ? "The permanent deletion workflow is not available on the repository’s default branch yet. No entry was removed."
-        : error.message === "delete_workflow_timeout"
-          ? "Deletion is still running. Check private Actions before retrying."
-          : `Deletion failed (${error.message || "unknown_error"}). No entry was removed from the Learning bank.`;
-      libraryFeedback.replaceChildren(document.createTextNode(message));
-      if (actionsUrl) {
-        const link = document.createElement("a");
-        link.href = actionsUrl;
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
-        link.textContent = " Open Actions run";
-        libraryFeedback.append(link);
-      }
+        : error.message === "delete_workflow_timeout" || error.message === "delete_workflow_status_unavailable"
+          ? "GitHub accepted the deletion, but the page could not confirm its final status. Check Actions before retrying; the repository may already have been updated."
+          : `Deletion failed (${error.message || "unknown_error"}). Check Actions to confirm whether the repository commit completed.`;
+      showLibraryDeleteProgress(message, actionsUrl);
     } finally {
       libraryLoading = false;
       confirmLibraryDelete.disabled = false;

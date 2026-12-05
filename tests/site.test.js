@@ -62,7 +62,7 @@ test("Learning bank refreshes on demand and confirms permanent repository deleti
   assert.match(html, /id="library-delete-confirm"[^>]*aria-labelledby="library-delete-title"/);
   assert.match(html, /This permanently removes the selected videos, transcripts, summaries, and narration files from the private repository and the Learning bank\./);
   assert.match(html, /id="confirm-library-delete"[^>]*>Delete permanently/);
-  assert.match(html, /app\.js\?v=20261205-library-delete-progress1/);
+  assert.match(html, /app\.js\?v=20261205-video-knowledge1/);
   assert.match(script, /api\/library\/delete/);
   assert.match(script, /delete_workflow_unavailable/);
   assert.match(script, /not available on the repository’s default branch yet/);
@@ -89,7 +89,7 @@ test("Learning bank presents linked video metadata, multi-keyword filters, and a
   assert.match(html, /class="thumbnail-heading">Thumbnail<\/th>/);
   assert.match(html, /img-src 'self' data: https:\/\/youtubesum-submit\.csibi-levente14\.workers\.dev https:\/\/img\.youtube\.com https:\/\/i\.ytimg\.com/);
   assert.match(html, /aria-label="Filter by keywords"/);
-  assert.match(html, /styles\.css\?v=20261205-runner-library-instant1/);
+  assert.match(html, /styles\.css\?v=20261205-video-knowledge1/);
   assert.match(html, /id="library-trace-tab"[^>]*>Run reproducibility/);
   assert.match(html, /id="library-reproducibility"/);
   assert.match(script, /new Set\(\)/);
@@ -112,4 +112,30 @@ test("Learning bank presents linked video metadata, multi-keyword filters, and a
   assert.match(worker, /reproducibility_json/);
   assert.match(migration, /ADD COLUMN channel_url TEXT/);
   assert.match(migration, /ADD COLUMN reproducibility_json TEXT NOT NULL DEFAULT '\{\}'/);
+});
+
+test("third dashboard tab exposes owner-only topic map and linked evidence", async () => {
+  const [html,script,css]=await Promise.all([read("index.html"),read("app.js"),read("styles.css")]);
+  assert.match(html,/id="library-tab"[\s\S]*id="knowledge-tab"[^>]*disabled[^>]*>Knowledge map/);
+  assert.match(html,/id="knowledge-panel"[^>]*hidden/);
+  assert.match(html,/id="knowledge-graph"/);
+  assert.match(script,/\/api\/library\/knowledge/);
+  assert.match(script,/view:"topics"/);
+  assert.match(script,/entry\.evidence/);
+  assert.match(script,/resetKnowledge\(\)/);
+  assert.match(css,/\.knowledge-layout/);
+});
+
+test("topic briefing supports date range, duration, audio and private result download", async()=>{
+ const [html,script]=await Promise.all([read("index.html"),read("app.js")]);
+ for(const id of ["briefing-form","knowledge-start","knowledge-end","briefing-minutes","briefing-audio","briefing-submit","briefing-check"])assert.ok(html.includes('id="'+id+'"'));
+ assert.match(script,/\/api\/library\/briefing/);
+ assert.match(script,/result\.download_url/);
+});
+
+test("archived video details expose extracted knowledge as the third tab", async()=>{
+ const [html,script]=await Promise.all([read("index.html"),read("app.js")]);
+ assert.match(html,/id="library-knowledge-tab"[^>]*>Extracted knowledge/);
+ assert.match(html,/id="library-knowledge-panel"[^>]*hidden/);
+ assert.match(script,/renderVideoKnowledge\(item\.knowledge\)/);
 });

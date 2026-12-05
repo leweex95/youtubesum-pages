@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createPrivateKey, webcrypto } from "node:crypto";
 import { gzipSync } from "node:zlib";
-import { canonicalizeYouTubeUrl, captionAvailability, createSessionToken, handleRequest, RequestDispatch } from "../src/index.js";
+import worker, { canonicalizeYouTubeUrl, captionAvailability, createSessionToken, handleRequest, RequestDispatch } from "../src/index.js";
 
 if (!globalThis.crypto) globalThis.crypto = webcrypto;
 
@@ -32,8 +32,8 @@ function memoryLibraryDb() {
         sql,
         bind(...bound) { values = bound; this.values = values; return this; },
         async all() {
-          if (sql === "SELECT video_id FROM summaries") {
-            return { results: [...videos.keys()].map((video_id) => ({ video_id })) };
+          if (sql === "SELECT video_id, archive_sha FROM summaries") {
+            return { results: [...videos.entries()].map(([video_id, row]) => ({ video_id, archive_sha: row.archive_sha })) };
           }
           if (sql.startsWith("SELECT keywords_json FROM summaries WHERE video_id NOT IN")) {
             const excluded = new Set(values);
@@ -41,6 +41,21 @@ function memoryLibraryDb() {
           }
           if (sql.includes("FROM library_keywords")) {
             return { results: [...keywords.values()].sort((a, b) => a.normalized.localeCompare(b.normalized)) };
+          }
+          if (sql.includes("AS entry_json")) {
+            const [topic, , , , , , limit, offset] = values;
+            const entries = [...videos.values()].flatMap(row => (JSON.parse(row.knowledge_json || "null")?.entries || []).filter(e => !topic || e.topics.some(t => t.toLowerCase().includes(topic.toLowerCase()))).map(e => ({title: row.title, video_url: row.video_url, entry_json: JSON.stringify(e)})));
+            return {results: entries.slice(offset, offset + limit)};
+          }
+          if (sql.includes("AS source_video_id")) {
+            const all=new Map([...videos.values()].flatMap(row=>(JSON.parse(row.knowledge_json||"null")?.entries||[]).map(e=>[e.id,{...e,title:row.title}])));
+            return {results:[...videos.values()].flatMap(row=>JSON.parse(row.knowledge_json||"null")?.relations||[]).filter(r=>all.has(r.source)&&all.has(r.target)&&(all.get(r.source).video_id===values[0]||all.get(r.target).video_id===values[0])).map(r=>({...r,source_video_id:all.get(r.source).video_id,source_title:all.get(r.source).title,source_text:all.get(r.source).text,target_video_id:all.get(r.target).video_id,target_title:all.get(r.target).title,target_text:all.get(r.target).text}))};
+          }
+          if (sql.includes("AS relation_json")) {
+            const payloads = [...videos.values()].map(row => JSON.parse(row.knowledge_json || "null"));
+            const all = new Set(payloads.flatMap(p => (p?.entries || []).map(e => e.id)));
+            const ids = new Set(JSON.parse(values[0]));
+            return {results: payloads.flatMap(p => p?.relations || []).filter(r => all.has(r.source) && all.has(r.target) && (ids.has(r.source) || ids.has(r.target))).map(r => ({relation_json: JSON.stringify(r)}))};
           }
           if (sql.includes("FROM summaries")) {
             const [limit, offset] = values;
@@ -78,7 +93,7 @@ function memoryLibraryDb() {
             channel_name: values[8], video_language: values[9], upload_date: values[10], upload_datetime: values[11],
             duration_seconds: values[12], transcript_language: values[13], transcript_type: values[14],
             transcript_is_auto_translated: values[15], summary_formats_json: values[16], transcript: values[17],
-            channel_url: values[18], reproducibility_json: values[19],
+            channel_url: values[18], reproducibility_json: values[19], archive_sha: values[20], knowledge_json: values[21],
           });
         } else if (statement.sql.startsWith("INSERT OR IGNORE INTO library_keywords")) {
           if (!keywords.has(values[0])) keywords.set(values[0], { normalized: values[0], keyword: values[1] });
@@ -917,7 +932,9 @@ test("Learning bank imports legacy private GitHub archives before listing D1", a
     reproducibility: { request: { stt_engine: "kaggle-small" }, kaggle: { run_url: "https://www.kaggle.com/code/demo/run/123" }, cost: { kaggle_usd: 0 } },
     audio_opus: { concise: "YXVkaW8=" },
   };
-  const compressed = gzipSync(JSON.stringify(archive)).toString("base64");
+  archive.knowledge = {schema_version: 1, fingerprint: "a".repeat(64), entries: [{id:"b".repeat(64), video_id:archive.video_id, summary_format:"concise", source_hash:"c".repeat(64), kind:"claim", text:"Archived summary.", topics:["history"], evidence:"Archived summary."}], relations:[]};
+  let archiveSha = "a".repeat(40);
+  let compressed = gzipSync(JSON.stringify(archive)).toString("base64");
   const originalFetch = globalThis.fetch;
   const calls = [];
   globalThis.fetch = async (input, init = {}) => {
@@ -928,7 +945,7 @@ test("Learning bank imports legacy private GitHub archives before listing D1", a
       return Response.json({ token: "temporary-installation-token" }, { status: 201 });
     }
     if (url.includes("/contents/learning-bank?ref=main")) return Response.json([
-      { type: "file", name: "H-XChPzuhX4.json.gz" },
+      { type: "file", name: "H-XChPzuhX4.json.gz", sha: archiveSha },
       { type: "file", name: "README.md" },
       { type: "dir", name: "nested.json.gz" },
     ]);
@@ -960,7 +977,31 @@ test("Learning bank imports legacy private GitHub archives before listing D1", a
     assert.equal(detail.item.transcript_language, "hu");
     assert.deepEqual(detail.item.summaries, { concise: "Archived summary." });
     assert.deepEqual(detail.item.reproducibility, archive.reproducibility);
+    assert.deepEqual(detail.item.knowledge.topics, ["history"]);
+    assert.equal(detail.item.knowledge.entries.length, 1);
     assert.ok(calls.some(({ url }) => url.includes("/contents/learning-bank/H-XChPzuhX4.json.gz?ref=main")));
+
+    const knowledgeUrl = "https://bridge.workers.dev/api/library/knowledge?topic=history";
+    const auth = {Origin:env.PAGES_ORIGIN, Authorization:`Bearer ${session.token}`};
+    const before = await handleRequest(new Request(knowledgeUrl, {headers:auth}), env);
+    assert.equal(before.status, 200);
+    assert.equal((await before.json()).items.length, 1);
+    const denied = await handleRequest(new Request(knowledgeUrl, {headers:{Origin:env.PAGES_ORIGIN}}), env);
+    assert.equal(denied.status, 401);
+    archiveSha = "d".repeat(40);
+    archive.knowledge.entries[0].topics = ["science"];
+    compressed = gzipSync(JSON.stringify(archive)).toString("base64");
+    const fetchesBeforeRead = calls.length;
+    const cachedMap = await handleRequest(new Request(knowledgeUrl + "&refresh=1", {headers:auth}), env);
+    assert.equal(cachedMap.status, 200);
+    assert.equal((await cachedMap.json()).items.length, 1);
+    assert.equal(calls.length, fetchesBeforeRead, "Map refresh must not contact GitHub");
+    await worker.scheduled({}, env);
+    const updated = await handleRequest(new Request(knowledgeUrl, {headers:auth}), env);
+    assert.equal(updated.status, 200);
+    assert.equal((await updated.json()).items.length, 0);
+    const science = await handleRequest(new Request(knowledgeUrl.replace("history", "science"), {headers:auth}), env);
+    assert.equal((await science.json()).items.length, 1);
 
     const listingCallsBeforeCacheHit = calls.filter(({url}) => url.includes("/contents/learning-bank?ref=main")).length;
     const cachedResponse = await handleRequest(new Request("https://bridge.workers.dev/api/library", {
@@ -1223,4 +1264,62 @@ test("failed archive deletion workflow keeps the Learning bank record", async ()
     assert.equal((await response.json()).error,"repository_delete_failed");
     assert.notEqual(await db.prepare("SELECT video_id FROM summaries WHERE video_id = ?").bind("jNQXAC9IVRw").first(),null);
   }finally{globalThis.fetch=originalFetch;}
+});
+
+test("Knowledge index filters dangling cross-video relations after archive deletion", async () => {
+  const db = memoryLibraryDb();
+  const env = {...baseEnv, SUMMARY_DB:db};
+  const a = {id:"a".repeat(64),video_id:"AAAAAAAAAAA",topics:["Science"]};
+  const b = {id:"b".repeat(64),video_id:"BBBBBBBBBBB",topics:["Science"]};
+  const edge = {source:b.id,target:a.id,relation:"DUPLICATE"};
+  db.seedVideo(a.video_id,{video_id:a.video_id,title:"First",video_url:"https://www.youtube.com/watch?v="+a.video_id,knowledge_json:JSON.stringify({entries:[a],relations:[]}),keywords_json:"[]"});
+  db.seedVideo(b.video_id,{video_id:b.video_id,title:"Second",video_url:"https://www.youtube.com/watch?v="+b.video_id,knowledge_json:JSON.stringify({entries:[b],relations:[edge]}),keywords_json:"[]"});
+  await db.prepare("INSERT INTO library_sync_state (sync_key, checked_at) VALUES (?, ?)").bind("archives",new Date().toISOString()).run();
+  const session = await createSessionToken("leweex95","74991597",env);
+  const auth = {Origin:env.PAGES_ORIGIN,Authorization:`Bearer ${session.token}`};
+  const url = "https://bridge.workers.dev/api/library/knowledge?topic=science";
+  const before = await (await handleRequest(new Request(url,{headers:auth}),env)).json();
+  assert.equal(before.items.length,2);
+  assert.deepEqual(before.relations,[edge]);
+  await db.batch([db.prepare("DELETE FROM summaries WHERE video_id IN (?)").bind(a.video_id)]);
+  const after = await (await handleRequest(new Request(url,{headers:auth}),env)).json();
+  assert.equal(after.items.length,1);
+  assert.equal(after.items[0].video_id,b.video_id);
+  assert.deepEqual(after.relations,[]);
+});
+
+test("owner briefing dispatch and status are scoped to private workflow artifacts", async()=>{
+  const generated=await crypto.subtle.generateKey({name:"RSASSA-PKCS1-v1_5",modulusLength:2048,publicExponent:Uint8Array.of(1,0,1),hash:"SHA-256"},true,["sign","verify"]);
+  const pkcs8=Buffer.from(await crypto.subtle.exportKey("pkcs8",generated.privateKey));
+  const privateKey=createPrivateKey({key:pkcs8,format:"der",type:"pkcs8"}).export({format:"pem",type:"pkcs1"}).toString();
+  const env={...baseEnv,GITHUB_APP_PRIVATE_KEY:privateKey};
+  const session=await createSessionToken("leweex95","74991597",env);
+  const headers={Origin:env.PAGES_ORIGIN,Authorization:`Bearer ${session.token}`,"Content-Type":"application/json"};
+  const url="https://bridge.workers.dev/api/library/briefing";
+  const original=globalThis.fetch;
+  let dispatched, expired=false;
+  globalThis.fetch=async(input,init={})=>{
+    const address=String(input);
+    if(address.endsWith("/app/installations/67890/access_tokens"))return Response.json({token:"temporary-token"},{status:201});
+    if(address.endsWith("/knowledge-briefing.yml/dispatches")){dispatched=JSON.parse(init.body);return new Response(null,{status:204});}
+    if(address.includes("/knowledge-briefing.yml/runs?"))return Response.json({workflow_runs:[{id:123,display_title:"Knowledge briefing request "+dispatched.inputs.request_id,head_branch:"main",status:"completed",conclusion:"success"}]});
+    if(address.includes("/runs/123/artifacts"))return Response.json({artifacts:[{id:456,name:"briefing-"+dispatched.inputs.request_id,expired}]});
+    throw Error("Unexpected request "+address);
+  };
+  try{
+    assert.equal((await handleRequest(new Request(url,{method:"POST",headers:{Origin:env.PAGES_ORIGIN},body:"{}"}),env)).status,401);
+    const payload={topic:"Science",language:"en",minutes:15,related:true,audio:true,start:"2026-01-01",end:"2026-12-01"};
+    const post=body=>handleRequest(new Request(url,{method:"POST",headers,body:JSON.stringify(body)}),env);
+    assert.equal((await post({...payload,start:"2026-02-31"})).status,400);
+    const response=await post(payload);
+    assert.equal(response.status,202);
+    const result=await response.json();
+    assert.equal(dispatched.inputs.topic,"Science");
+    assert.equal(dispatched.inputs.minutes,"15");
+    assert.equal(dispatched.inputs.request_id,result.request_id);
+    const status=async()=>await (await handleRequest(new Request(url+"/"+result.request_id,{headers}),env)).json();
+    assert.equal((await status()).download_url,"https://github.com/leweex95/youtubesum/actions/runs/123/artifacts/456");
+    expired=true;
+    assert.equal((await status()).state,"unavailable");
+  }finally{globalThis.fetch=original;}
 });

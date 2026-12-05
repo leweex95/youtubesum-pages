@@ -374,6 +374,7 @@ body.dashboard .request-panel .request-card { padding: 10px 18px; }
 #library-table th { position: sticky; top: 0; z-index: 1; padding: 0; background: var(--panel-soft); color: var(--muted); white-space: nowrap; }
 #library-table th:first-child { width: 38px; }
 #library-table th:nth-child(2) { width: 132px; }
+#library-table th.thumbnail-heading { padding: 8px 10px; }
 #library-table th button { display: flex; width: 100%; min-height: 42px; align-items: center; gap: 7px; padding: 8px 10px; border: 0; background: transparent; color: inherit; font: inherit; font-weight: 700; text-align: left; cursor: pointer; }
 #library-table th button:hover, #library-table th button:focus-visible { color: var(--green); }
 #library-table td { padding: 10px; border-top: 1px solid var(--line); vertical-align: middle; }
@@ -466,3 +467,36 @@ dialog pre { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 80vw; }
 }
 #prompt-panel .dialog-close, dialog .dialog-close { position: absolute; top: 14px; right: 14px; width: 36px; height: 36px; border: 0; border-radius: 50%; color: var(--muted); background: var(--panel-soft); font-size: 24px; cursor: pointer; }
 #prompt-panel h2 { padding-right: 42px; }
+
+/* Knowledge map — bounded topic overview and source-linked evidence */
+#knowledge-panel { margin-bottom: 1.5rem; padding: 1.5rem; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+#knowledge-panel h2 { margin: 0; }
+.knowledge-controls { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; margin: .75rem 0; }
+.knowledge-controls input { flex: 1 1 12rem; min-width: 0; padding: .5rem; background: var(--panel-soft); color: var(--text); border: 1px solid var(--line); border-radius: 6px; }
+.knowledge-layout { display: grid; grid-template-columns: minmax(0,3fr) minmax(0,1fr); gap: 1rem; }
+.knowledge-map-area { min-width: 0; }
+#knowledge-graph { width: 100%; height: auto; display: block; background: var(--panel-soft); border: 1px solid var(--line); border-radius: 10px; }
+.knowledge-edge { stroke: var(--muted); opacity: .35; }
+.knowledge-node { cursor: pointer; }
+.knowledge-node circle { fill: var(--green-dark); stroke: var(--green); stroke-width: 1.5; }
+.knowledge-node.active circle, .knowledge-node:focus circle { stroke-width: 4; }
+.knowledge-node text { fill: var(--text); font-size: 13px; }
+.knowledge-caption, #knowledge-feedback, #knowledge-detail-status { color: var(--muted); font-size: 12px; }
+#knowledge-topics { display: grid; gap: .35rem; }
+.knowledge-topic { text-align: left; overflow-wrap: anywhere; font-size: .82rem; background: var(--panel-soft); color: var(--text); border-color: var(--line); }
+.knowledge-topic[aria-pressed="true"] { border-color: var(--green); color: var(--green); }
+#knowledge-detail { margin-top: 1.5rem; border-top: 1px solid var(--line); padding-top: 1rem; }
+.knowledge-entry { padding: .75rem; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.knowledge-entry blockquote { margin: .5rem 0; padding-left: .75rem; border-left: 2px solid var(--line); color: var(--muted); font-size: .9rem; }
+#knowledge-relations p { font-size: .85rem; overflow-wrap: anywhere; }
+@media (max-width: 760px) { #knowledge-panel { padding: 12px; } .knowledge-layout { grid-template-columns: minmax(0,1fr); } .dashboard-tabs { gap: .2rem; } .dashboard-tabs .tab-button { padding: .3rem .45rem; font-size: .75rem; } }
+
+#briefing-form label { display: flex; align-items: center; gap: .35rem; font-size: .82rem; }
+#briefing-form input[type=date], #briefing-form select { flex: initial; min-width: 0; max-width: 100%; padding: .35rem; background: var(--panel-soft); color: var(--text); border: 1px solid var(--line); border-radius: 6px; }
+#briefing-status { overflow-wrap: anywhere; }
+
+#library-video-knowledge h3 { margin: 1.1rem 0 .45rem; font-size: 15px; }
+#library-video-knowledge .knowledge-entry { padding: .8rem 0; }
+#library-video-knowledge .knowledge-entry p { margin: .35rem 0; }
+#library-video-knowledge .knowledge-entry a { font-size: .85rem; }
+.library-detail-tabs { flex-wrap: wrap; }
