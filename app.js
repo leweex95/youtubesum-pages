@@ -1167,7 +1167,7 @@
   function resetKnowledge() {
     briefingEpoch++; briefingId=null; briefingBusy=false;
     knowledgeEl("briefing-status").replaceChildren(); knowledgeEl("briefing-check").hidden=true; knowledgeEl("briefing-submit").disabled=false;
-    knowledgeEl("knowledge-start").value=""; knowledgeEl("knowledge-end").value="";
+    knowledgeEl("knowledge-start").value=""; knowledgeEl("knowledge-end").value=""; knowledgeEl("knowledge-date-basis").value="published";
     knowledge.overviewEpoch++;
     knowledge.detailEpoch++;
     Object.assign(knowledge, {topicOffset:0,nextTopic:null,query:"",selected:"",nextEntry:null,topics:[],edges:[],entries:[],relations:[]});
@@ -1256,7 +1256,7 @@
       const source=document.createElement("a");
       source.textContent=entry.title||entry.video_id;source.target="_blank";source.rel="noopener noreferrer";
       if(/^[A-Za-z0-9_-]{11}$/.test(entry.video_id))source.href="https://www.youtube.com/watch?v="+entry.video_id;
-      const published=document.createElement("p");published.className="knowledge-caption";published.textContent="Source published: "+(entry.published||"Unknown");
+      const published=document.createElement("p");published.className="knowledge-caption";published.textContent="Source published: "+(entry.published||"Unknown")+" · Event date: "+(entry.event_date||"Unknown");
       article.append(heading,published,evidence,source);
       container.append(article);
     }
@@ -1277,7 +1277,7 @@
     knowledgeEl("knowledge-detail-status").textContent="Loading entries…";
     knowledgeEl("knowledge-more").disabled=true;
     try {
-      const result=await knowledgeRequest({topic,exact:1,offset,limit:50,start:knowledgeEl("knowledge-start").value,end:knowledgeEl("knowledge-end").value},token);
+      const result=await knowledgeRequest({topic,exact:1,offset,limit:50,start:knowledgeEl("knowledge-start").value,end:knowledgeEl("knowledge-end").value,date_basis:knowledgeEl("knowledge-date-basis").value},token);
       if(token!==sessionToken||epoch!==knowledge.detailEpoch)return;
       const entries=new Map((offset?knowledge.entries:[]).map(e=>[e.id,e]));
       for(const entry of result.items)entries.set(entry.id,entry);
@@ -1344,7 +1344,7 @@
     if(!ensureSession()||!knowledge.selected||briefingBusy)return;
     const token=sessionToken, epoch=++briefingEpoch;
     const body={topic:knowledge.selected,start:knowledgeEl("knowledge-start").value,end:knowledgeEl("knowledge-end").value,
-      minutes:Number(knowledgeEl("briefing-minutes").value),language:knowledgeEl("briefing-language").value,
+      date_basis:knowledgeEl("knowledge-date-basis").value,minutes:Number(knowledgeEl("briefing-minutes").value),language:knowledgeEl("briefing-language").value,
       related:knowledgeEl("briefing-related").checked,audio:knowledgeEl("briefing-audio").checked};
     if(body.start&&body.end&&body.start>body.end){briefingMessage("Invalid date range.");return;}
     briefingBusy=true;knowledgeEl("briefing-submit").disabled=true;knowledgeEl("briefing-check").hidden=true;briefingId=null;

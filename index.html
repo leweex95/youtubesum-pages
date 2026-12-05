@@ -8,7 +8,7 @@
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://youtubesum-submit.csibi-levente14.workers.dev; img-src 'self' data: https://youtubesum-submit.csibi-levente14.workers.dev https://img.youtube.com https://i.ytimg.com; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
     <meta name="description" content="A personal, multi-stage YouTube workflow: caption retrieval, agentic ChatGPT summarization, optional Kaggle GPU speech recognition and narration, and private email delivery.">
     <title>YouTube Summary Desk · Personal project</title>
-    <link rel="stylesheet" href="styles.css?v=20261205-knowledge-briefing1">
+    <link rel="stylesheet" href="styles.css?v=20261205-knowledge-briefing2">
     <link rel="stylesheet" href="theme.css?v=20261203-caption-layout3">
     <script src="theme.js" defer></script>
   </head>
@@ -76,8 +76,9 @@
           <h3 id="knowledge-detail-heading"></h3>
           <p id="knowledge-detail-status" role="status"></p>
           <form id="briefing-form" class="knowledge-controls">
-            <label>Published from <input id="knowledge-start" type="date"></label>
-            <label>Published through <input id="knowledge-end" type="date"></label>
+            <label>Date basis <select id="knowledge-date-basis"><option value="published">Source publication</option><option value="event">Explicit event date</option></select></label>
+            <label>From <input id="knowledge-start" type="date"></label>
+            <label>Through <input id="knowledge-end" type="date"></label>
             <button id="knowledge-apply-dates" type="button">Filter timeline</button>
             <label>Duration <select id="briefing-minutes"><option value="5">5 min</option><option value="15">15 min</option><option value="30">30 min</option></select></label>
             <label>Language <select id="briefing-language"><option value="en">English</option><option value="hu">Hungarian</option><option value="de">German</option><option value="fr">French</option><option value="ru">Russian</option><option value="uk">Ukrainian</option><option value="ja">Japanese</option></select></label>
@@ -85,7 +86,7 @@
             <label><input id="briefing-audio" type="checkbox" checked> Include MP3</label>
             <button id="briefing-submit" type="submit">Generate briefing</button>
           </form>
-          <p class="knowledge-caption">Timeline uses source publication dates, not event dates. Briefing duration is approximate. Private downloads expire after 7 days and may contain information from subsequently deleted sources.</p>
+          <p class="knowledge-caption">Choose source publication dates or validated explicit event dates. Unknown dates remain unknown; date ranges exclude undated entries. Briefing duration is approximate. Private downloads expire after 7 days and may contain information from subsequently deleted sources.</p>
           <p id="briefing-status" role="status"></p>
           <button id="briefing-check" type="button" hidden>Check briefing status</button>
           <h4>Knowledge timeline</h4>
@@ -238,7 +239,7 @@
 
       </section>
     </main>
-    <script src="app.js?v=20261205-knowledge-briefing1" defer></script>
+    <script src="app.js?v=20261205-knowledge-briefing2" defer></script>
   <dialog id="library-detail" class="library-detail-dialog" aria-labelledby="library-detail-title">
     <article class="library-detail-card">
       <header class="library-detail-header">
