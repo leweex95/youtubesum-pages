@@ -494,3 +494,9 @@ dialog pre { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 80vw; }
 #briefing-form label { display: flex; align-items: center; gap: .35rem; font-size: .82rem; }
 #briefing-form input[type=date], #briefing-form select { flex: initial; min-width: 0; max-width: 100%; padding: .35rem; background: var(--panel-soft); color: var(--text); border: 1px solid var(--line); border-radius: 6px; }
 #briefing-status { overflow-wrap: anywhere; }
+
+#library-video-knowledge h3 { margin: 1.1rem 0 .45rem; font-size: 15px; }
+#library-video-knowledge .knowledge-entry { padding: .8rem 0; }
+#library-video-knowledge .knowledge-entry p { margin: .35rem 0; }
+#library-video-knowledge .knowledge-entry a { font-size: .85rem; }
+.library-detail-tabs { flex-wrap: wrap; }

@@ -323,6 +323,9 @@
     sessionToken = null;
     sessionExpiresAt = 0;
     resetKnowledge();
+    libraryDetailEpoch++;
+    document.getElementById("library-video-knowledge").replaceChildren();
+    if(libraryDetail.open)libraryDetail.close();
     document.getElementById("knowledge-tab").disabled = true;
     document.getElementById("library-tab").disabled = true;
     activateDashboardTab(requestTab);
@@ -1006,7 +1009,11 @@
     libraryKeywordsLoaded = true;
     libraryKeywordToggle.textContent = selectedLibraryKeywords.size ? `${selectedLibraryKeywords.size} selected` : "All keywords";
   }
+  let libraryDetailEpoch = 0;
   async function openLibraryDetail(videoId) {
+    const epoch = ++libraryDetailEpoch, token = sessionToken;
+    selectLibraryDetailTab("library-notes-tab");
+    document.getElementById("library-video-knowledge").textContent = "Loading saved knowledge…";
     const title = document.getElementById("library-detail-title");
     title.textContent = "Loading video…";
     document.getElementById("library-transcript").textContent = "";
@@ -1019,6 +1026,7 @@
       const response = await backendFetch(`${bridgeOrigin}/api/library/video/${encodeURIComponent(videoId)}`, {headers:{Authorization:`Bearer ${sessionToken}`},cache:"no-store"});
       const result = await response.json();
       if (!response.ok || !result.ok) throw new Error(result.error || "library_video_unavailable");
+      if (epoch !== libraryDetailEpoch || token !== sessionToken || !libraryDetail.open) return;
       const item = result.item;
       title.textContent = item.title;
       const watch = document.getElementById("library-watch-link"); watch.href = item.url;
@@ -1050,7 +1058,10 @@
         section.append(heading,content); summaries.append(section);
       }
       renderReproducibility(item.reproducibility || {});
+      renderVideoKnowledge(item.knowledge);
     } catch {
+      if (epoch !== libraryDetailEpoch || token !== sessionToken || !libraryDetail.open) return;
+      document.getElementById("library-video-knowledge").textContent = "Could not load saved knowledge.";
       title.textContent = "Could not load this video";
       document.getElementById("library-transcript").textContent = "Reopen the Learning bank and try again.";
     }
@@ -1083,15 +1094,75 @@
     root.append(list);
   }
   document.getElementById("close-library-detail").addEventListener("click", () => libraryDetail.close());
+  libraryDetail.addEventListener("close",()=>{libraryDetailEpoch++;document.getElementById("library-video-knowledge").replaceChildren();});
   librarySearch.addEventListener("input", renderLibrary);
   libraryKeywordToggle.addEventListener("click", () => { const opened = libraryKeywordToggle.getAttribute("aria-expanded") === "true"; libraryKeywordToggle.setAttribute("aria-expanded", String(!opened)); libraryKeywordFilter.hidden = opened; });
   document.addEventListener("click", (event) => { if (!event.target.closest(".library-keyword-control")) { libraryKeywordToggle.setAttribute("aria-expanded","false"); libraryKeywordFilter.hidden = true; } });
-  for (const [tabId,panelId] of [["library-notes-tab","library-notes-panel"],["library-trace-tab","library-trace-panel"]]) {
-    document.getElementById(tabId).addEventListener("click", () => {
-      for (const [otherTab,otherPanel] of [["library-notes-tab","library-notes-panel"],["library-trace-tab","library-trace-panel"]]) {
-        const selected = otherTab === tabId; document.getElementById(otherTab).setAttribute("aria-selected",String(selected)); document.getElementById(otherTab).tabIndex = selected ? 0 : -1; document.getElementById(otherPanel).hidden = !selected;
-      }
+  const libraryDetailTabs = [["library-notes-tab","library-notes-panel"],["library-trace-tab","library-trace-panel"],["library-knowledge-tab","library-knowledge-panel"]];
+  function selectLibraryDetailTab(tabId) {
+    for (const [otherTab,otherPanel] of libraryDetailTabs) {
+      const selected = otherTab === tabId;
+      document.getElementById(otherTab).setAttribute("aria-selected",String(selected));
+      document.getElementById(otherTab).tabIndex = selected ? 0 : -1;
+      document.getElementById(otherPanel).hidden = !selected;
+    }
+  }
+  for (const [tabId] of libraryDetailTabs) {
+    const button=document.getElementById(tabId);
+    button.addEventListener("click",()=>selectLibraryDetailTab(tabId));
+    button.addEventListener("keydown",event=>{
+      if(!["ArrowLeft","ArrowRight","Home","End"].includes(event.key))return;
+      event.preventDefault();
+      const index=libraryDetailTabs.findIndex(([id])=>id===tabId);
+      const next=event.key==="Home"?0:event.key==="End"?libraryDetailTabs.length-1:(index+(event.key==="ArrowRight"?1:-1)+libraryDetailTabs.length)%libraryDetailTabs.length;
+      const target=libraryDetailTabs[next][0];
+      selectLibraryDetailTab(target);document.getElementById(target).focus();
     });
+  }
+  function renderVideoKnowledge(knowledge) {
+    const root=document.getElementById("library-video-knowledge");
+    root.replaceChildren();
+    if(!knowledge || !Array.isArray(knowledge.entries)){
+      root.textContent="This archive has not been enriched yet. Knowledge is prepared during summarization or historical backfill, never when you open this tab.";
+      return;
+    }
+    const add=(parent,tag,text,className="")=>{
+      const element=document.createElement(tag);element.textContent=text;
+      if(className)element.className=className;
+      parent.append(element);return element;
+    };
+    add(root,"h3","Canonical topics ("+(knowledge.topics||[]).length+")");
+    const chips=add(root,"div","","library-detail-keywords");
+    for(const topic of knowledge.topics||[])add(chips,"span",topic,"library-keyword-chip");
+    if(!knowledge.topics?.length)add(chips,"span","No topics extracted.");
+    for(const [kind,label] of [["claim","Claims"],["event","Events"],["insight","Insights"]]){
+      const entries=knowledge.entries.filter(entry=>entry.kind===kind);
+      add(root,"h3",label+" ("+entries.length+")");
+      if(!entries.length){add(root,"p","None extracted.","knowledge-caption");continue;}
+      for(const entry of entries){
+        const article=add(root,"article","","knowledge-entry");
+        add(article,"strong",entry.text);
+        add(article,"p",(entry.topics||[]).join(" · "),"knowledge-caption");
+        if(entry.event_date)add(article,"p","Event date: "+entry.event_date,"knowledge-caption");
+        add(article,"blockquote",entry.evidence||"");
+        add(article,"p","Source summary: "+(entry.summary_format||"unknown"),"knowledge-caption");
+      }
+    }
+    const relations=knowledge.relations||[];
+    add(root,"h3","Cross-video relationships ("+relations.length+(knowledge.relations_truncated?"+":"")+")");
+    if(!relations.length)add(root,"p","No active cross-video links yet.","knowledge-caption");
+    for(const edge of relations){
+      const article=add(root,"article","","knowledge-entry");
+      add(article,"strong",edge.relation);
+      for(const [label,entry] of [["Source",edge.source_entry],["Target",edge.target_entry]]){
+        if(!entry)continue;
+        add(article,"p",label+": "+(entry.text||""));
+        if(/^[A-Za-z0-9_-]{11}$/.test(entry.video_id||"")){
+          const link=add(article,"a",entry.title||entry.video_id);
+          link.href="https://www.youtube.com/watch?v="+entry.video_id;link.target="_blank";link.rel="noopener noreferrer";
+        }
+      }
+    }
   }
   for (const button of document.querySelectorAll("[data-library-sort]")) {
     const header = button.closest("th"); header.dataset.sortField = button.dataset.librarySort;

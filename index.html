@@ -8,7 +8,7 @@
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://youtubesum-submit.csibi-levente14.workers.dev; img-src 'self' data: https://youtubesum-submit.csibi-levente14.workers.dev https://img.youtube.com https://i.ytimg.com; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
     <meta name="description" content="A personal, multi-stage YouTube workflow: caption retrieval, agentic ChatGPT summarization, optional Kaggle GPU speech recognition and narration, and private email delivery.">
     <title>YouTube Summary Desk · Personal project</title>
-    <link rel="stylesheet" href="styles.css?v=20261205-knowledge-semantic2">
+    <link rel="stylesheet" href="styles.css?v=20261205-video-knowledge1">
     <link rel="stylesheet" href="theme.css?v=20261203-caption-layout3">
     <script src="theme.js" defer></script>
   </head>
@@ -240,7 +240,7 @@
 
       </section>
     </main>
-    <script src="app.js?v=20261205-knowledge-semantic2" defer></script>
+    <script src="app.js?v=20261205-video-knowledge1" defer></script>
   <dialog id="library-detail" class="library-detail-dialog" aria-labelledby="library-detail-title">
     <article class="library-detail-card">
       <header class="library-detail-header">
@@ -250,12 +250,14 @@
       <div class="library-detail-tabs" role="tablist" aria-label="Video details">
         <button id="library-notes-tab" type="button" role="tab" aria-selected="true" aria-controls="library-notes-panel">Video notes</button>
         <button id="library-trace-tab" type="button" role="tab" aria-selected="false" aria-controls="library-trace-panel" tabindex="-1">Run reproducibility</button>
+        <button id="library-knowledge-tab" type="button" role="tab" aria-selected="false" aria-controls="library-knowledge-panel" tabindex="-1">Extracted knowledge</button>
       </div>
       <div id="library-notes-panel" class="library-detail-layout" role="tabpanel" aria-labelledby="library-notes-tab">
         <section class="library-transcript-column" aria-labelledby="library-transcript-heading"><h3 id="library-transcript-heading">Full transcript</h3><p id="library-transcript-language" class="library-subline"></p><pre id="library-transcript"></pre></section>
         <section class="library-notes-column" aria-labelledby="library-summary-heading"><h3 id="library-summary-heading">Summary and metadata</h3><dl id="library-metadata" class="library-metadata"></dl><div id="library-detail-keywords" class="library-detail-keywords"></div><div id="library-summaries" class="library-summaries"></div></section>
       </div>
       <section id="library-trace-panel" class="library-trace-panel" role="tabpanel" aria-labelledby="library-trace-tab" hidden><p>Recorded inputs and execution details for this archived run.</p><div id="library-reproducibility"></div></section>
+      <section id="library-knowledge-panel" class="library-trace-panel" role="tabpanel" aria-labelledby="library-knowledge-tab" hidden><p>Knowledge extracted during video processing and saved with this archive. Claims reflect the source, not independently verified facts.</p><div id="library-video-knowledge"></div></section>
     </article>
   </dialog>
   <dialog id="library-delete-confirm" class="library-delete-dialog" aria-labelledby="library-delete-title">
