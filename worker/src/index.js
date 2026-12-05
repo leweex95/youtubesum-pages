@@ -39,9 +39,9 @@ const PROGRESS_STATES = Object.freeze({
 });
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     try {
-      return await handleRequest(request, env);
+      return await handleRequest(request, env, ctx);
     } catch {
       // Never return upstream response bodies, OAuth tokens, or signing details.
       return jsonResponse({ ok: false, error: "bridge_unavailable" }, 503, request, env);
@@ -104,7 +104,7 @@ async function requestAccessResponse(request, env, requestId, status) {
   }, status, request, env);
 }
 
-export async function handleRequest(request, env) {
+export async function handleRequest(request, env, ctx) {
   const url = new URL(request.url);
 
   if (url.pathname === "/health" && request.method === "GET") {
@@ -120,8 +120,8 @@ export async function handleRequest(request, env) {
   }
 
   if (url.pathname === "/api/runner-status" && request.method === "OPTIONS") return preflight(request, env);
-  if (url.pathname === "/api/runner-status" && request.method === "POST") return startRunnerProbe(request, env);
-  if (url.pathname === "/api/runner-status" && request.method === "GET") return getRunnerStatus(request, env);
+  if (url.pathname === "/api/runner-status" && request.method === "POST") return getRunnerInventory(request, env);
+  if (url.pathname === "/api/runner-status" && request.method === "GET") return getRunnerInventory(request, env);
 
   if (url.pathname === "/api/captions") {
     if (request.method === "OPTIONS") return preflight(request, env);
@@ -155,7 +155,7 @@ export async function handleRequest(request, env) {
   }
 
   if (url.pathname === "/api/library" && request.method === "GET") {
-    return getLibrary(request, env);
+    return getLibrary(request, env, ctx);
   }
 
   if (url.pathname === "/api/library/keywords" && request.method === "GET") {
@@ -237,6 +237,35 @@ async function getLibraryThumbnail(request, videoId) {
     return new Response(upstream.body, { status: 200, headers });
   }
   return new Response(null, { status: 404, headers: { "Cache-Control": "public, max-age=300" } });
+}
+
+async function getRunnerInventory(request, env) {
+  if (!isAllowedPagesOrigin(request, env) || !await hasOwnerSession(request, env)) {
+    return jsonResponse({ ok:false, error:"unauthorized" },401,request,env);
+  }
+  try {
+    const token = await createInstallationToken(env, { actions:"read", administration:"read" });
+    const response = await fetch(`${GITHUB_API}/repos/${encodeURIComponent(env.REPOSITORY_OWNER)}/${encodeURIComponent(env.REPOSITORY_NAME)}/actions/runners?per_page=100`, {
+      headers: githubHeaders(token), signal: AbortSignal.timeout(5000),
+    });
+    if (response.status === 403 || response.status === 404) {
+      return jsonResponse({ ok:false, error:"runner_permission_missing", message:"The GitHub App needs Repository Administration: Read on the youtubesum repository to read runner status." },403,request,env);
+    }
+    if (!response.ok) return jsonResponse({ ok:false, error:"runner_status_unavailable", message:`GitHub runner inventory request failed (HTTP ${response.status}).` },503,request,env);
+    const data = await response.json().catch(() => null);
+    if (!Array.isArray(data?.runners)) return jsonResponse({ ok:false,error:"runner_status_unavailable",message:"GitHub returned an invalid runner inventory." },503,request,env);
+    const selfHosted = data.runners.filter((runner) => runner?.labels?.some((label) => label?.name === "youtube-summarizer"));
+    const online = selfHosted.filter((runner) => runner.status === "online");
+    const idle = online.filter((runner) => runner.busy !== true);
+    const state = idle.length ? "online" : online.length ? "busy" : "offline";
+    return jsonResponse({ ok:true,state,online:online.length,idle:idle.length,checked_at:new Date().toISOString() },200,request,env);
+  } catch (error) {
+    if (error?.status === 422) {
+      return jsonResponse({ ok:false,error:"runner_permission_missing",message:"The GitHub App needs Repository Administration: Read on the youtubesum repository to read runner status. Update the App permission and its repository installation." },403,request,env);
+    }
+    const timeout = error?.name === "TimeoutError" || error?.name === "AbortError";
+    return jsonResponse({ ok:false,error:timeout?"runner_status_timeout":"runner_status_unavailable",message:timeout?"GitHub runner inventory timed out after 5 seconds.":"GitHub runner inventory could not be fetched." },503,request,env);
+  }
 }
 
 export function canonicalizeYouTubeUrl(input) {
@@ -429,50 +458,6 @@ function innertubeCredentials(html) {
   const apiKey = /["']?INNERTUBE_API_KEY["']?\s*:\s*["']([^"']+)["']/.exec(html)?.[1];
   const clientVersion = /["']?INNERTUBE_CLIENT_VERSION["']?\s*:\s*["']([^"']+)["']/.exec(html)?.[1];
   return apiKey && clientVersion ? { apiKey, clientVersion } : null;
-}
-
-async function startRunnerProbe(request, env) {
-  if (!isAllowedPagesOrigin(request, env) || !await hasOwnerSession(request, env)) return jsonResponse({ok:false,error:"unauthorized"},401,request,env);
-  try {
-    const token = await createInstallationToken(env, {actions:"write"});
-    const probeId = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
-    const response = await fetch(`${GITHUB_API}/repos/${env.REPOSITORY_OWNER}/${env.REPOSITORY_NAME}/actions/workflows/runner-status.yml/dispatches`, {
-      method:"POST", headers:githubHeaders(token),
-      body:JSON.stringify({ref:env.WORKFLOW_REF,inputs:{probe_id:probeId}}),
-      signal:AbortSignal.timeout(8000),
-    });
-    if (!response.ok) return jsonResponse({ok:true,state:"unavailable"},200,request,env);
-    return jsonResponse({ok:true,state:"checking",probe_id:probeId},202,request,env);
-  } catch {
-    // Runner presence is an optional convenience. Fail closed as unknown without
-    // turning a successful owner sign-in into a backend error.
-    return jsonResponse({ok:true,state:"unavailable"},200,request,env);
-  }
-}
-
-async function getRunnerStatus(request, env) {
-  if (!isAllowedPagesOrigin(request, env) || !await hasOwnerSession(request, env)) return jsonResponse({ok:false,error:"unauthorized"},401,request,env);
-  const probeId = new URL(request.url).searchParams.get("probe_id") || "";
-  // Keep the old read-only GET shape harmless during a staggered frontend deploy.
-  if (!probeId) return jsonResponse({ok:true,state:"unavailable"},200,request,env);
-  if (!/^[a-f0-9]{32}$/.test(probeId)) return jsonResponse({ok:false,error:"invalid_request"},400,request,env);
-  try {
-    const token = await createInstallationToken(env, {actions:"read"});
-    const url = new URL(`${GITHUB_API}/repos/${env.REPOSITORY_OWNER}/${env.REPOSITORY_NAME}/actions/workflows/runner-status.yml/runs`);
-    url.searchParams.set("event", "workflow_dispatch");
-    url.searchParams.set("per_page", "50");
-    const response = await fetch(url, {headers:githubHeaders(token), signal:AbortSignal.timeout(8000)});
-    if (!response.ok) return jsonResponse({ok:true,state:"unavailable"},200,request,env);
-    const data = await response.json().catch(() => ({}));
-    const run = (Array.isArray(data.workflow_runs) ? data.workflow_runs : [])
-      .find(item => item.display_title === `Runner status probe ${probeId}`);
-    if (!run) return jsonResponse({ok:true,state:"checking"},200,request,env);
-    if (run.status === "in_progress" || run.status === "completed") return jsonResponse({ok:true,state:"online"},200,request,env);
-    if (run.status === "queued" || run.status === "requested" || run.status === "waiting") return jsonResponse({ok:true,state:"queued"},200,request,env);
-    return jsonResponse({ok:true,state:"unavailable"},200,request,env);
-  } catch {
-    return jsonResponse({ok:true,state:"unavailable"},200,request,env);
-  }
 }
 
 async function checkCaptions(request, env) {
@@ -794,7 +779,7 @@ async function getPrompts(request, env) {
   return jsonResponse({ ok: true, prompts }, 200, request, env);
 }
 
-async function getLibrary(request, env) {
+async function getLibrary(request, env, ctx) {
   if (!isAllowedPagesOrigin(request, env) || !(await hasOwnerSession(request, env))) {
     return jsonResponse({ ok: false, error: "unauthorized" }, 401, request, env);
   }
@@ -808,10 +793,15 @@ async function getLibrary(request, env) {
   }
   try {
     const forceSync = url.searchParams.get("refresh") === "1";
-    if (forceSync || await shouldSyncLibraryArchives(env)) {
-      let syncPending = true;
-      while (syncPending) syncPending = await importMissingLibraryArchives(request, env);
-      await markLibraryArchivesSynced(env);
+    const syncNeeded = forceSync || await shouldSyncLibraryArchives(env);
+    if (syncNeeded) {
+      const syncArchives = async () => {
+        let syncPending = true;
+        while (syncPending) syncPending = await importMissingLibraryArchives(request, env);
+        await markLibraryArchivesSynced(env);
+      };
+      if (forceSync || !ctx?.waitUntil) await syncArchives();
+      else ctx.waitUntil(syncArchives().catch(() => {}));
     }
   } catch {
     // Never present a stale/empty D1 result as the complete archive when the
@@ -820,7 +810,7 @@ async function getLibrary(request, env) {
   }
   const [rows, count] = await Promise.all([
     env.SUMMARY_DB.prepare(
-      "SELECT video_id, title, video_url, summarized_at, output_language, keywords_json, channel_name, channel_url, video_language, upload_date, upload_datetime, duration_seconds, transcript_language, summary_formats_json FROM summaries ORDER BY summarized_at DESC LIMIT ? OFFSET ?",
+      "SELECT video_id, title, video_url, summarized_at, keywords_json, channel_name, channel_url, video_language, upload_date, upload_datetime, duration_seconds FROM summaries ORDER BY summarized_at DESC LIMIT ? OFFSET ?",
     ).bind(limit, offset).all(),
     env.SUMMARY_DB.prepare("SELECT COUNT(*) AS total FROM summaries").first(),
   ]);
@@ -829,7 +819,6 @@ async function getLibrary(request, env) {
     title: row.title,
     url: row.video_url,
     summarized_at: row.summarized_at,
-    output_language: row.output_language,
     keywords: parseJsonArray(row.keywords_json),
     channel: row.channel_name,
     channel_url: row.channel_url,
@@ -837,8 +826,6 @@ async function getLibrary(request, env) {
     upload_date: row.upload_date,
     upload_datetime: row.upload_datetime,
     duration_seconds: row.duration_seconds,
-    transcript_language: row.transcript_language,
-    summary_formats: parseJsonArray(row.summary_formats_json),
   }));
   const total = Number(count?.total || 0);
   return jsonResponse({ ok: true, items, total, next_offset: offset + items.length < total ? offset + items.length : null }, 200, request, env);

@@ -30,9 +30,10 @@ test("request bridge is configured and owner submissions are enabled after end-t
   assert.match(script, /const SUBMISSIONS_ENABLED = true/);
   assert.match(script, /\/api\/runner-status/);
   assert.match(script, /Windows runner: online/);
-  assert.match(script, /Windows runner: offline or busy/);
-  assert.match(script, /GitHub Actions queued the runner probe but no Windows runner accepted it/);
-  assert.doesNotMatch(script, /Repository Administration: Read|runner_permission_missing/);
+  assert.match(script, /Windows runner: busy/);
+  assert.match(script, /Windows runner: offline/);
+  assert.match(script, /Windows runner: status check failed/);
+  assert.match(script, /Your owner sign-in remains active/);
   assert.match(script, /\/api\/cancel\//);
   assert.match(script, /cancel_token/);
 });
@@ -75,8 +76,10 @@ test("Learning bank presents linked video metadata, multi-keyword filters, and a
     read("index.html"), read("app.js"), read("styles.css"), read("worker/src/index.js"), read("worker/migrations/0005_library_trace.sql"),
   ]);
   assert.match(html, /id="library-keyword-options"/);
+  assert.match(html, /class="thumbnail-heading">Thumbnail<\/th>/);
+  assert.match(html, /img-src 'self' data: https:\/\/youtubesum-submit\.csibi-levente14\.workers\.dev https:\/\/img\.youtube\.com https:\/\/i\.ytimg\.com/);
   assert.match(html, /aria-label="Filter by keywords"/);
-  assert.match(html, /styles\.css\?v=20261204-learning-bank-filter1/);
+  assert.match(html, /styles\.css\?v=20261205-runner-library-instant1/);
   assert.match(html, /id="library-trace-tab"[^>]*>Run reproducibility/);
   assert.match(html, /id="library-reproducibility"/);
   assert.match(script, /new Set\(\)/);
