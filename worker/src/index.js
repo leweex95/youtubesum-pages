@@ -158,6 +158,12 @@ export async function handleRequest(request, env, ctx) {
     return getLibrary(request, env, ctx);
   }
 
+  if (url.pathname === "/api/library/briefing" || url.pathname.startsWith("/api/library/briefing/")) {
+    if (request.method === "OPTIONS") return preflight(request, env);
+    if (url.pathname === "/api/library/briefing" && request.method === "POST") return requestBriefing(request, env);
+    if (url.pathname.startsWith("/api/library/briefing/") && request.method === "GET") return getBriefingStatus(request, env, url.pathname.split("/").at(-1));
+  }
+
   if (url.pathname === "/api/library/knowledge" && request.method === "GET") {
     return getLibraryKnowledge(request, env);
   }
@@ -949,6 +955,59 @@ function validateKnowledge(payload, videoId, summaries) {
   return payload;
 }
 
+function validBriefingDay(value) {
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0,10) === value;
+}
+
+async function requestBriefing(request, env) {
+  if (!isAllowedPagesOrigin(request,env) || !await hasOwnerSession(request,env)) return jsonResponse({ok:false,error:"unauthorized"},401,request,env);
+  const body=await readJsonLimited(request).catch(()=>null);
+  if (!body || typeof body.topic!=="string" || !body.topic.trim() || body.topic.length>100 ||
+      typeof body.language!=="string" || !/^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$/.test(body.language) ||
+      ![5,15,30].includes(body.minutes) || typeof body.audio!=="boolean" || typeof body.related!=="boolean" ||
+      (body.start && !validBriefingDay(body.start)) || (body.end && !validBriefingDay(body.end)) ||
+      (body.start && body.end && body.start>body.end)) return jsonResponse({ok:false,error:"invalid_briefing"},400,request,env);
+  const id=crypto.randomUUID().replaceAll("-","");
+  const repo=env.REPOSITORY_OWNER+"/"+env.REPOSITORY_NAME;
+  try {
+    const token=await createInstallationToken(env,{actions:"write"});
+    const result=await fetch(GITHUB_API+"/repos/"+repo+"/actions/workflows/knowledge-briefing.yml/dispatches",{
+      method:"POST",headers:githubHeaders(token),signal:AbortSignal.timeout(12000),
+      body:JSON.stringify({ref:env.WORKFLOW_REF,inputs:{request_id:id,topic:body.topic.trim(),language:body.language,
+        minutes:String(body.minutes),start:body.start||"",end:body.end||"",audio:String(body.audio),related:String(body.related)}})
+    });
+    if(!result.ok) return jsonResponse({ok:false,error:result.status===404?"briefing_workflow_unavailable":"briefing_dispatch_failed"},502,request,env);
+    return jsonResponse({ok:true,request_id:id,state:"queued",actions_url:"https://github.com/"+repo+"/actions/workflows/knowledge-briefing.yml"},202,request,env);
+  } catch {return jsonResponse({ok:false,error:"briefing_dispatch_unconfirmed"},502,request,env);}
+}
+
+async function getBriefingStatus(request,env,id) {
+  if (!isAllowedPagesOrigin(request,env) || !await hasOwnerSession(request,env)) return jsonResponse({ok:false,error:"unauthorized"},401,request,env);
+  if(!/^[a-f0-9]{32}$/.test(id))return jsonResponse({ok:false,error:"invalid_request"},400,request,env);
+  const repo=env.REPOSITORY_OWNER+"/"+env.REPOSITORY_NAME;
+  const actions=GITHUB_API+"/repos/"+repo+"/actions";
+  try {
+    const token=await createInstallationToken(env,{actions:"read"});
+    const url=new URL(actions+"/workflows/knowledge-briefing.yml/runs");
+    url.searchParams.set("branch",env.WORKFLOW_REF);url.searchParams.set("event","workflow_dispatch");url.searchParams.set("per_page","100");
+    const result=await fetch(url,{headers:githubHeaders(token),signal:AbortSignal.timeout(10000)});
+    if(!result.ok)throw Error("run_lookup_failed");
+    const runs=(await result.json()).workflow_runs||[];
+    const run=runs.find(r=>r.display_title==="Knowledge briefing request "+id && r.head_branch===env.WORKFLOW_REF);
+    if(!run)return jsonResponse({ok:true,state:"queued"},200,request,env);
+    if(!Number.isSafeInteger(run.id)||run.id<=0)throw Error("invalid_run");
+    const actions_url="https://github.com/"+repo+"/actions/runs/"+run.id;
+    if(run.status!=="completed")return jsonResponse({ok:true,state:run.status==="in_progress"?"running":"queued",actions_url},200,request,env);
+    if(run.conclusion!=="success")return jsonResponse({ok:true,state:"failed",actions_url},200,request,env);
+    const artifacts=await fetch(actions+"/runs/"+run.id+"/artifacts?per_page=100",{headers:githubHeaders(token),signal:AbortSignal.timeout(10000)});
+    if(!artifacts.ok)throw Error("artifact_lookup_failed");
+    const artifact=((await artifacts.json()).artifacts||[]).find(a=>a.name==="briefing-"+id&&!a.expired&&Number.isSafeInteger(a.id)&&a.id>0);
+    return jsonResponse({ok:true,state:artifact?"completed":"unavailable",actions_url,
+      ...(artifact?{download_url:actions_url+"/artifacts/"+artifact.id,expires_at:artifact.expires_at}:{})},200,request,env);
+  } catch {return jsonResponse({ok:false,error:"briefing_status_unavailable"},503,request,env);}
+}
+
 async function getLibraryKnowledge(request, env) {
   if (!isAllowedPagesOrigin(request, env) || !(await hasOwnerSession(request, env))) {
     return jsonResponse({ ok: false, error: "unauthorized" }, 401, request, env);
@@ -956,9 +1015,11 @@ async function getLibraryKnowledge(request, env) {
   if (!env.SUMMARY_DB) return jsonResponse({ ok: false, error: "library_unavailable" }, 503, request, env);
   const url = new URL(request.url);
   const topic = url.searchParams.get("topic") || "";
+  const start = url.searchParams.get("start") || "";
+  const end = url.searchParams.get("end") || "";
   const offset = Number(url.searchParams.get("offset") || "0");
   const limit = Number(url.searchParams.get("limit") || "50");
-  if (topic.length > 100 || !Number.isSafeInteger(offset) || offset < 0 || offset > 100000 ||
+  if ((start && !validBriefingDay(start)) || (end && !validBriefingDay(end)) || (start && end && start>end) || topic.length > 100 || !Number.isSafeInteger(offset) || offset < 0 || offset > 100000 ||
       !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
     return jsonResponse({ ok: false, error: "invalid_request" }, 400, request, env);
   }
@@ -995,13 +1056,15 @@ async function getLibraryKnowledge(request, env) {
     const exact = url.searchParams.get("exact") === "1";
     const topicPredicate = exact ? "t.value = ?" : "instr(lower(t.value), lower(?)) > 0";
     const rows = await env.SUMMARY_DB.prepare(
-      `SELECT s.video_id, s.title, s.video_url, e.value AS entry_json
+       `SELECT s.video_id, s.title, s.video_url, COALESCE(s.upload_date, substr(s.upload_datetime,1,10)) AS published, e.value AS entry_json
        FROM summaries s, json_each(s.knowledge_json, '$.entries') e
        WHERE (? = '' OR EXISTS (SELECT 1 FROM json_each(e.value, '$.topics') t WHERE ${topicPredicate}))
-       ORDER BY s.video_id, json_extract(e.value, '$.id') LIMIT ? OFFSET ?`
-    ).bind(topic, topic, limit + 1, offset).all();
+         AND (? = '' OR COALESCE(s.upload_date, substr(s.upload_datetime,1,10)) >= ?)
+         AND (? = '' OR COALESCE(s.upload_date, substr(s.upload_datetime,1,10)) <= ?)
+       ORDER BY published IS NULL, published, s.video_id, json_extract(e.value, '$.id') LIMIT ? OFFSET ?`
+    ).bind(topic, topic, start, start, end, end, limit + 1, offset).all();
     const items = (rows.results || []).slice(0, limit).map(row => ({
-      ...JSON.parse(row.entry_json), title: row.title, url: row.video_url,
+      ...JSON.parse(row.entry_json), title: row.title, url: row.video_url, published:row.published || null,
     }));
     // Filter both endpoints against currently indexed sources; deleted/replaced
     // archives cannot leave visible dangling edges.

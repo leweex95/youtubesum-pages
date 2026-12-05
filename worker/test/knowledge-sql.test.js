@@ -22,9 +22,10 @@ test("D1 migration and real SQLite queries preserve source identity and exclude 
     const b = {id:"b".repeat(64),video_id:"BBBBBBBBBBB",topics:["Science"]};
     const relation = {source:b.id,target:a.id,relation:"DUPLICATE"};
     const knowledge = (entries,relations) => JSON.stringify({entries,relations});
-    db.prepare("UPDATE summaries SET archive_sha=?, knowledge_json=? WHERE video_id=?").run("1".repeat(40),knowledge([a],[]),a.video_id);
+    db.prepare("UPDATE summaries SET archive_sha=?, knowledge_json=?, upload_date=? WHERE video_id=?").run("1".repeat(40),knowledge([a],[]),"2026-01-01",a.video_id);
     db.prepare("INSERT INTO summaries (video_id,title,video_url,summarized_at,output_language,summaries_json,keywords_json,updated_at,archive_sha,knowledge_json) VALUES (?,?,?,?,?,?,?,?,?,?)").run(
       b.video_id,"Second","https://www.youtube.com/watch?v="+b.video_id,"2026-01-02","en","{}","[]","2026-01-02","2".repeat(40),knowledge([b],[relation]));
+    db.prepare("UPDATE summaries SET upload_date=? WHERE video_id=?").run("2026-02-01",b.video_id);
     db.prepare("INSERT INTO library_sync_state (sync_key,checked_at) VALUES (?,?)").run("archives",new Date().toISOString());
     const d1 = {prepare(sql) {
       let args = [];
@@ -59,6 +60,9 @@ test("D1 migration and real SQLite queries preserve source identity and exclude 
     assert.equal((await get("&exact=1")).items.length,0);
     const exactResponse = await handleRequest(new Request("https://bridge.workers.dev/api/library/knowledge?topic=Science&exact=1",{headers}),env);
     assert.equal((await exactResponse.json()).items.length,2);
+    const dated = await get("&start=2026-02-01");
+    assert.deepEqual(dated.items.map(e=>e.id),[b.id]);
+    assert.equal(dated.items[0].published,"2026-02-01");
     const first = await get("&limit=1");
     assert.equal(first.items.length,1);
     assert.equal(first.next_offset,1);

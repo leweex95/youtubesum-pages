@@ -43,7 +43,7 @@ function memoryLibraryDb() {
             return { results: [...keywords.values()].sort((a, b) => a.normalized.localeCompare(b.normalized)) };
           }
           if (sql.includes("AS entry_json")) {
-            const [topic, , limit, offset] = values;
+            const [topic, , , , , , limit, offset] = values;
             const entries = [...videos.values()].flatMap(row => (JSON.parse(row.knowledge_json || "null")?.entries || []).filter(e => !topic || e.topics.some(t => t.toLowerCase().includes(topic.toLowerCase()))).map(e => ({title: row.title, video_url: row.video_url, entry_json: JSON.stringify(e)})));
             return {results: entries.slice(offset, offset + limit)};
           }
