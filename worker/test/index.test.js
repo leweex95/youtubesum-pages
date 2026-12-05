@@ -820,7 +820,7 @@ test("caption lookup falls back to embed player metadata when the watch page is 
   }
 });
 
-test("runner status probes the self-hosted workflow without requiring Repository Administration", async () => {
+test("runner status reads GitHub inventory immediately and distinguishes idle, busy, offline, and permission errors", async () => {
   const generated = await crypto.subtle.generateKey(
     { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: Uint8Array.of(1, 0, 1), hash: "SHA-256" },
     true,
@@ -831,56 +831,39 @@ test("runner status probes the self-hosted workflow without requiring Repository
   const env = { ...baseEnv, GITHUB_APP_PRIVATE_KEY: privateKey };
   const session = await createSessionToken("leweex95", "74991597", env);
   const headers = { Origin: env.PAGES_ORIGIN, Authorization: `Bearer ${session.token}` };
-  const startRequest = () => new Request("https://bridge.workers.dev/api/runner-status", { method:"POST", headers });
-  const readRequest = probeId => new Request(`https://bridge.workers.dev/api/runner-status?probe_id=${probeId}`, {headers});
+  const statusRequest = () => new Request("https://bridge.workers.dev/api/runner-status", { method:"POST", headers });
   const originalFetch = globalThis.fetch;
   const calls = [];
-  let probeId;
-  let runnerRunState = "in_progress";
+  let runnerInventory = [{status:"online",busy:false,labels:[{name:"self-hosted"},{name:"youtube-summarizer"}]}];
   try {
     globalThis.fetch = async (input, init = {}) => {
       const url = String(input);
       calls.push({ url, init });
       if (url.endsWith("/app/installations/67890/access_tokens")) {
         const permissions = JSON.parse(init.body).permissions;
-        assert.ok(["read", "write"].includes(permissions.actions));
-        assert.equal(permissions.administration, undefined);
+        assert.equal(permissions.actions,"read");
+        assert.equal(permissions.administration,"read");
         return Response.json({ token: "temporary-installation-token" }, { status: 201 });
       }
-      if (url.endsWith("/actions/workflows/runner-status.yml/dispatches")) {
-        const dispatch = JSON.parse(init.body);
-        assert.equal(dispatch.ref, env.WORKFLOW_REF);
-        assert.match(dispatch.inputs.probe_id, /^[a-f0-9]{32}$/);
-        probeId = dispatch.inputs.probe_id;
-        return new Response(null, {status:204});
-      }
-      if (url.includes("/actions/workflows/runner-status.yml/runs?")) {
-        assert.equal(new URL(url).searchParams.get("event"), "workflow_dispatch");
-        return Response.json({ workflow_runs: [{display_title:`Runner status probe ${probeId}`, status:runnerRunState}] });
+      if (url.endsWith("/actions/runners?per_page=100")) {
+        return Response.json({runners:runnerInventory});
       }
       throw new Error(`Unexpected GitHub request: ${url}`);
     };
-    let response = await handleRequest(startRequest(), env);
-    assert.equal(response.status, 202);
-    const started = await response.json();
-    assert.deepEqual(started, {ok:true,state:"checking",probe_id:started.probe_id});
-    assert.match(started.probe_id, /^[a-f0-9]{32}$/);
-    response = await handleRequest(readRequest(started.probe_id), env);
+    let response = await handleRequest(statusRequest(), env);
     assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), {ok:true,state:"online"});
-
-    runnerRunState = "queued";
-    response = await handleRequest(readRequest(started.probe_id), env);
-    assert.deepEqual(await response.json(), {ok:true,state:"queued"});
-    assert.equal(calls.some(({url,init}) => url.endsWith("/actions/runners") || JSON.stringify(init.body || "").includes("administration")), false);
-
-    response = await handleRequest(new Request("https://bridge.workers.dev/api/runner-status", {headers}), env);
-    assert.deepEqual(await response.json(), {ok:true,state:"unavailable"});
-
-    globalThis.fetch = async () => new Response("{}", {status:422});
-    response = await handleRequest(startRequest(), env);
-    assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), {ok:true,state:"unavailable"});
+    assert.equal((await response.json()).state,"online");
+    runnerInventory = [{status:"online",busy:true,labels:[{name:"youtube-summarizer"}]}];
+    response = await handleRequest(statusRequest(), env);
+    assert.equal((await response.json()).state,"busy");
+    runnerInventory = [{status:"offline",busy:false,labels:[{name:"youtube-summarizer"}]}];
+    response = await handleRequest(statusRequest(), env);
+    assert.equal((await response.json()).state,"offline");
+    assert.equal(calls.some(({url}) => url.endsWith("/actions/runners?per_page=100")),true);
+    globalThis.fetch = async (input) => String(input).endsWith("/actions/runners?per_page=100") ? new Response("{}",{status:403}) : Response.json({token:"temporary-installation-token"},{status:201});
+    response = await handleRequest(statusRequest(), env);
+    assert.equal(response.status,403);
+    assert.equal((await response.json()).error,"runner_permission_missing");
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -994,6 +977,43 @@ test("Learning bank imports legacy private GitHub archives before listing D1", a
     }), env);
     assert.equal(unavailable.status, 503);
     assert.deepEqual(await unavailable.json(), { ok: false, error: "library_archive_sync_unavailable" });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Learning bank serves cached rows before its background archive refresh finishes", async () => {
+  const env = {...baseEnv};
+  const db = memoryLibraryDb();
+  env.SUMMARY_DB = db;
+  db.seedVideo("jNQXAC9IVRw", {
+    video_id:"jNQXAC9IVRw",title:"Cached video",video_url:"https://www.youtube.com/watch?v=jNQXAC9IVRw",
+    summarized_at:"2026-12-03T20:00:00Z",output_language:"en",keywords_json:"[]",channel_name:"Channel",
+    channel_url:null,video_language:"en",upload_date:null,upload_datetime:null,duration_seconds:60,
+    transcript_language:"en",summary_formats_json:'["concise"]',
+  });
+  const session = await createSessionToken("leweex95", "74991597", env);
+  const originalFetch = globalThis.fetch;
+  let releaseListing;
+  const blockedListing = new Promise((resolve) => { releaseListing = resolve; });
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (url.endsWith("/app/installations/67890/access_tokens")) return Response.json({token:"temporary-installation-token"},{status:201});
+    if (url.includes("/contents/learning-bank?ref=main")) return blockedListing;
+    throw new Error(`Unexpected GitHub request: ${url}`);
+  };
+  const background = [];
+  try {
+    const response = await handleRequest(new Request("https://bridge.workers.dev/api/library", {
+      headers:{Origin:env.PAGES_ORIGIN,Authorization:`Bearer ${session.token}`},
+    }),env,{waitUntil(promise){background.push(promise);}});
+    assert.equal(response.status,200);
+    const result = await response.json();
+    assert.equal(result.total,1);
+    assert.equal(result.items[0].title,"Cached video");
+    assert.equal(background.length,1);
+    releaseListing(Response.json([]));
+    await background[0];
   } finally {
     globalThis.fetch = originalFetch;
   }

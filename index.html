@@ -5,10 +5,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#111519">
     <meta name="referrer" content="no-referrer">
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://youtubesum-submit.csibi-levente14.workers.dev; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://youtubesum-submit.csibi-levente14.workers.dev; img-src 'self' data: https://youtubesum-submit.csibi-levente14.workers.dev https://img.youtube.com https://i.ytimg.com; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
     <meta name="description" content="A personal, multi-stage YouTube workflow: caption retrieval, agentic ChatGPT summarization, optional Kaggle GPU speech recognition and narration, and private email delivery.">
     <title>YouTube Summary Desk · Personal project</title>
-    <link rel="stylesheet" href="styles.css?v=20261204-learning-bank-filter1">
+    <link rel="stylesheet" href="styles.css?v=20261205-runner-library-instant1">
     <link rel="stylesheet" href="theme.css?v=20261203-caption-layout3">
     <script src="theme.js" defer></script>
   </head>
@@ -63,7 +63,7 @@
           <table id="library-table">
             <thead><tr>
               <th scope="col" aria-label="Select"></th>
-              <th scope="col" aria-label="Thumbnail"></th>
+              <th scope="col" class="thumbnail-heading">Thumbnail</th>
               <th scope="col" aria-sort="none"><button type="button" data-library-sort="title">Video</button></th>
               <th scope="col" aria-sort="none"><button type="button" data-library-sort="channel">Channel</button></th>
               <th scope="col" aria-sort="none"><button type="button" data-library-sort="video_language">Video language</button></th>
@@ -188,7 +188,7 @@
 
       </section>
     </main>
-    <script src="app.js?v=20261204-learning-bank3" defer></script>
+    <script src="app.js?v=20261205-runner-library-instant1" defer></script>
   <dialog id="library-detail" class="library-detail-dialog" aria-labelledby="library-detail-title">
     <article class="library-detail-card">
       <header class="library-detail-header">

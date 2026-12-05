@@ -288,29 +288,24 @@
     try {
       const headers = {Authorization:`Bearer ${token}`};
       const started = await nativeFetch(`${bridgeOrigin}/api/runner-status`, {method:"POST",headers,cache:"no-store"});
-      if (!started.ok) throw new Error(`HTTP ${started.status} ${started.statusText}`);
-      const probe = await started.json();
-      if (!probe.ok || probe.state === "unavailable" || !/^[a-f0-9]{32}$/.test(probe.probe_id || "")) throw new Error("probe unavailable");
-      const deadline = Date.now() + 10000;
-      while (Date.now() < deadline) {
-        await new Promise(resolve => setTimeout(resolve, 1000));
-        const url = new URL(`${bridgeOrigin}/api/runner-status`);
-        url.searchParams.set("probe_id", probe.probe_id);
-        const response = await nativeFetch(url, {headers,cache:"no-store"});
-        if (!response.ok) throw new Error(`HTTP ${response.status} ${response.statusText}`);
-        const result = await response.json();
-        if (!result.ok || result.state === "unavailable") throw new Error("probe status unavailable");
-        if (result.state === "online") {
-          status.textContent = "Windows runner: online";
-          status.dataset.state = "ready";
-          status.title = "The Windows runner accepted its status probe and is ready to process requests.";
-          return;
-        }
-        if (!["checking", "queued"].includes(result.state)) throw new Error("Invalid runner status response.");
+      const result = await started.json().catch(() => ({}));
+      if (!started.ok || !result.ok) throw new Error(`${result.error || `HTTP ${started.status}`} ${result.message || started.statusText}`.trim());
+      const checkedAt = result.checked_at ? new Date(result.checked_at).toLocaleTimeString() : "just now";
+      if (result.state === "online") {
+        status.textContent = "Windows runner: online";
+        status.dataset.state = "ready";
+        status.title = `GitHub reports the self-hosted runner online and available. Checked ${checkedAt}.`;
+        return;
       }
-      status.textContent = "Windows runner: offline or busy";
-      status.dataset.state = "error";
-      status.title = "GitHub Actions queued the runner probe but no Windows runner accepted it. Start the PC and its GitHub Actions runner app, or wait for a current job to finish.";
+      if (result.state === "busy") {
+        status.textContent = "Windows runner: busy";
+        status.dataset.state = "checking";
+        status.title = `GitHub reports the self-hosted runner online but running a job. Checked ${checkedAt}.`;
+      } else {
+        status.textContent = "Windows runner: offline";
+        status.dataset.state = "error";
+        status.title = `GitHub reports no online runner with the youtube-summarizer label. Checked ${checkedAt}.`;
+      }
       runnerInfoLink.hidden = false;
     } catch (error) {
       const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
@@ -826,6 +821,7 @@
   signInButton.addEventListener("click", startSignIn);
   const selectedHistory = new Set();
   let libraryItems = [];
+  let libraryKeywordsLoaded = false;
   let libraryLoadedAt = 0;
   let libraryHasLoaded = false;
   let libraryLoading = false;
@@ -976,6 +972,7 @@
       check.addEventListener("change", () => { if (check.checked) selectedLibraryKeywords.add(keyword); else selectedLibraryKeywords.delete(keyword); libraryKeywordToggle.textContent = selectedLibraryKeywords.size ? `${selectedLibraryKeywords.size} selected` : "All keywords"; clear.disabled = selectedLibraryKeywords.size === 0; renderLibrary(); });
       label.append(check, document.createTextNode(keyword)); libraryKeywordFilter.append(label);
     }
+    libraryKeywordsLoaded = true;
     libraryKeywordToggle.textContent = selectedLibraryKeywords.size ? `${selectedLibraryKeywords.size} selected` : "All keywords";
   }
   async function openLibraryDetail(videoId) {
@@ -1087,17 +1084,19 @@
     libraryFeedback.textContent = libraryItems.length ? "Refreshing saved videos…" : "Loading saved videos…";
     try {
       const updatedItems = [];
-      let offset = 0;
-      let nextOffset = offset;
-      while (nextOffset !== null) {
-        const syncParam = forceSync && nextOffset === 0 ? "&refresh=1" : "";
-        const response = await backendFetch(`${bridgeOrigin}/api/library?offset=${nextOffset}&limit=100${syncParam}`, {headers:{Authorization:`Bearer ${sessionToken}`},cache:"no-store"});
-        const result = await response.json();
-        if (!response.ok || !result.ok) throw new Error(result.error || "library_unavailable");
-        updatedItems.push(...result.items);
-        nextOffset = result.next_offset;
-      }
-      try { await loadLibraryKeywords(); } catch { /* The videos remain usable if keyword options cannot load. */ }
+      const fetchItems = async () => {
+        let nextOffset = 0;
+        while (nextOffset !== null) {
+          const syncParam = forceSync && nextOffset === 0 ? "&refresh=1" : "";
+          const response = await backendFetch(`${bridgeOrigin}/api/library?offset=${nextOffset}&limit=100${syncParam}`, {headers:{Authorization:`Bearer ${sessionToken}`},cache:"no-store"});
+          const result = await response.json();
+          if (!response.ok || !result.ok) throw new Error(result.error || "library_unavailable");
+          updatedItems.push(...result.items);
+          nextOffset = result.next_offset;
+        }
+      };
+      const keywordPromise = (!libraryKeywordsLoaded || forceSync) ? loadLibraryKeywords().catch(() => {}) : Promise.resolve();
+      await Promise.all([fetchItems(), keywordPromise]);
       libraryItems = updatedItems;
       libraryLoadedAt = Date.now();
       libraryHasLoaded = true;
