@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createPrivateKey, webcrypto } from "node:crypto";
 import { gzipSync } from "node:zlib";
-import { canonicalizeYouTubeUrl, captionAvailability, createSessionToken, handleRequest, RequestDispatch } from "../src/index.js";
+import worker, { canonicalizeYouTubeUrl, captionAvailability, createSessionToken, handleRequest, RequestDispatch } from "../src/index.js";
 
 if (!globalThis.crypto) globalThis.crypto = webcrypto;
 
@@ -985,7 +985,13 @@ test("Learning bank imports legacy private GitHub archives before listing D1", a
     archiveSha = "d".repeat(40);
     archive.knowledge.entries[0].topics = ["science"];
     compressed = gzipSync(JSON.stringify(archive)).toString("base64");
-    const updated = await handleRequest(new Request(knowledgeUrl + "&refresh=1", {headers:auth}), env);
+    const fetchesBeforeRead = calls.length;
+    const cachedMap = await handleRequest(new Request(knowledgeUrl + "&refresh=1", {headers:auth}), env);
+    assert.equal(cachedMap.status, 200);
+    assert.equal((await cachedMap.json()).items.length, 1);
+    assert.equal(calls.length, fetchesBeforeRead, "Map refresh must not contact GitHub");
+    await worker.scheduled({}, env);
+    const updated = await handleRequest(new Request(knowledgeUrl, {headers:auth}), env);
     assert.equal(updated.status, 200);
     assert.equal((await updated.json()).items.length, 0);
     const science = await handleRequest(new Request(knowledgeUrl.replace("history", "science"), {headers:auth}), env);

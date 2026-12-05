@@ -47,6 +47,15 @@ export default {
       return jsonResponse({ ok: false, error: "bridge_unavailable" }, 503, request, env);
     }
   },
+  async scheduled(_controller, env) {
+    // Synchronize already-enriched repository archives independently of the UI.
+    if (!env.SUMMARY_DB) throw new Error("library_unavailable");
+    const request = new Request(env.PAGES_URL || env.PAGES_ORIGIN, {
+      headers: {Origin:env.PAGES_ORIGIN},
+    });
+    const more = await importMissingLibraryArchives(request, env);
+    if (!more) await markLibraryArchivesSynced(env);
+  },
 };
 
 // A per-request object serializes dispatch attempts across Worker isolates.
@@ -1039,12 +1048,9 @@ async function getLibraryKnowledge(request, env) {
       !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
     return jsonResponse({ ok: false, error: "invalid_request" }, 400, request, env);
   }
-  // Refresh from authoritative archives before retrieval, including changed SHAs.
+  // Read only: neither opening nor refreshing the map can initiate upstream
+  // synchronization. Cron populates D1 from persisted repository knowledge.
   try {
-    if (url.searchParams.get("refresh") === "1" || await shouldSyncLibraryArchives(env)) {
-      while (await importMissingLibraryArchives(request, env)) {}
-      await markLibraryArchivesSynced(env);
-    }
     if (url.searchParams.get("view") === "topics") {
       const topicsSql = `WITH topic_rows AS (
         SELECT DISTINCT s.video_id, json_extract(e.value, '$.id') AS entry_id, t.value AS label
@@ -1066,7 +1072,8 @@ async function getLibraryKnowledge(request, env) {
       const coverage = await env.SUMMARY_DB.prepare(
         "SELECT COUNT(*) AS total, COUNT(CASE WHEN json_type(knowledge_json, '$.entries') = 'array' THEN 1 END) AS indexed FROM summaries"
       ).first();
-      return jsonResponse({ok:true, topics, edges:edges.results || [], coverage,
+      const sync = await env.SUMMARY_DB.prepare("SELECT checked_at FROM library_sync_state WHERE sync_key = ?").bind("archives").first();
+      return jsonResponse({ok:true, topics, edges:edges.results || [], coverage, synced_at:sync?.checked_at || null,
         next_offset:(result.results || []).length > limit ? offset + limit : null}, 200, request, env);
     }
     const exact = url.searchParams.get("exact") === "1";
