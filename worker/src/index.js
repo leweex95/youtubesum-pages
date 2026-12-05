@@ -162,12 +162,22 @@ export async function handleRequest(request, env) {
     return getLibraryKeywords(request, env);
   }
 
+  if (url.pathname.startsWith("/api/library/thumbnail/") && request.method === "GET") {
+    return getLibraryThumbnail(request, url.pathname.slice("/api/library/thumbnail/".length));
+  }
+
   if (url.pathname.startsWith("/api/library/video/") && request.method === "GET") {
     return getLibraryVideo(request, env, url.pathname.slice("/api/library/video/".length));
   }
 
   if (url.pathname === "/api/library/resend" && request.method === "OPTIONS") return preflight(request, env);
   if (url.pathname === "/api/library/resend" && request.method === "POST") return resendLibrary(request, env);
+  if (url.pathname === "/api/library/delete" && request.method === "OPTIONS") return preflight(request, env);
+  if (url.pathname === "/api/library/delete" && request.method === "POST") return deleteLibrary(request, env);
+  if (url.pathname.startsWith("/api/library/delete/") && request.method === "OPTIONS") return preflight(request, env);
+  if (url.pathname.startsWith("/api/library/delete/") && request.method === "GET") {
+    return getLibraryDeleteStatus(request, env, url.pathname.slice("/api/library/delete/".length));
+  }
 
   if (url.pathname === "/api/library/record" && request.method === "POST") {
     return saveLibraryRecord(request, env);
@@ -197,6 +207,36 @@ export async function handleRequest(request, env) {
   }
 
   return jsonResponse({ ok: false, error: "not_found" }, 404, request, env);
+}
+
+async function getLibraryThumbnail(request, videoId) {
+  if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) {
+    return new Response(null, { status: 404, headers: { "Cache-Control": "public, max-age=300" } });
+  }
+  const variants = ["mqdefault", "hqdefault", "sddefault", "default", "0"];
+  for (const variant of variants) {
+    const upstreamUrl = `https://i.ytimg.com/vi/${videoId}/${variant}.jpg`;
+    let upstream;
+    try {
+      upstream = await fetch(upstreamUrl, {
+        headers: { Accept: "image/avif,image/webp,image/apng,image/*,*/*;q=0.8" },
+        cf: { cacheTtl: 86400, cacheEverything: true },
+      });
+    } catch {
+      continue;
+    }
+    const contentType = upstream.headers.get("Content-Type") || "";
+    if (!upstream.ok || !contentType.toLowerCase().startsWith("image/")) continue;
+    const headers = new Headers({
+      "Content-Type": contentType,
+      "Cache-Control": "public, max-age=86400, s-maxage=604800, stale-while-revalidate=86400",
+      "X-Content-Type-Options": "nosniff",
+    });
+    const origin = request.headers.get("Origin");
+    if (origin && /^https:\/\/leweex95\.github\.io$/.test(origin)) headers.set("Access-Control-Allow-Origin", origin);
+    return new Response(upstream.body, { status: 200, headers });
+  }
+  return new Response(null, { status: 404, headers: { "Cache-Control": "public, max-age=300" } });
 }
 
 export function canonicalizeYouTubeUrl(input) {
@@ -610,9 +650,9 @@ async function dispatchWorkflow(request, env) {
   const installationToken = await createInstallationToken(env);
   const progressToken = await createProgressToken(requestId, env);
   const videoId = new URL(youtubeUrl).searchParams.get("v");
-  // Keep the workflow input and TextGenHub prompt bounded while still giving
-  // the agent a broad vocabulary of reusable dashboard tags.
-  const existingKeywords = (await listLibraryKeywords(env)).slice(0, 250);
+  // Keep the workflow input bounded while supplying the complete practical
+  // vocabulary needed to avoid tag variants.
+  const existingKeywords = (await listLibraryKeywords(env)).slice(0, 500);
   const reservation = await record.fetch("https://dispatch.internal/", { method: "POST" });
   if (reservation.status === 409) return requestAccessResponse(request, env, requestId, 202);
   if (reservation.status !== 201) throw new Error("dispatch_reservation_unavailable");
@@ -767,7 +807,12 @@ async function getLibrary(request, env) {
     return jsonResponse({ ok: false, error: "invalid_request" }, 400, request, env);
   }
   try {
-    await importMissingLibraryArchives(request, env);
+    const forceSync = url.searchParams.get("refresh") === "1";
+    if (forceSync || await shouldSyncLibraryArchives(env)) {
+      let syncPending = true;
+      while (syncPending) syncPending = await importMissingLibraryArchives(request, env);
+      await markLibraryArchivesSynced(env);
+    }
   } catch {
     // Never present a stale/empty D1 result as the complete archive when the
     // private GitHub archive could not be checked.
@@ -775,7 +820,7 @@ async function getLibrary(request, env) {
   }
   const [rows, count] = await Promise.all([
     env.SUMMARY_DB.prepare(
-      "SELECT video_id, title, video_url, summarized_at, output_language, keywords_json FROM summaries ORDER BY summarized_at DESC LIMIT ? OFFSET ?",
+      "SELECT video_id, title, video_url, summarized_at, output_language, keywords_json, channel_name, channel_url, video_language, upload_date, upload_datetime, duration_seconds, transcript_language, summary_formats_json FROM summaries ORDER BY summarized_at DESC LIMIT ? OFFSET ?",
     ).bind(limit, offset).all(),
     env.SUMMARY_DB.prepare("SELECT COUNT(*) AS total FROM summaries").first(),
   ]);
@@ -786,28 +831,65 @@ async function getLibrary(request, env) {
     summarized_at: row.summarized_at,
     output_language: row.output_language,
     keywords: parseJsonArray(row.keywords_json),
+    channel: row.channel_name,
+    channel_url: row.channel_url,
+    video_language: row.video_language,
+    upload_date: row.upload_date,
+    upload_datetime: row.upload_datetime,
+    duration_seconds: row.duration_seconds,
+    transcript_language: row.transcript_language,
+    summary_formats: parseJsonArray(row.summary_formats_json),
   }));
   const total = Number(count?.total || 0);
   return jsonResponse({ ok: true, items, total, next_offset: offset + items.length < total ? offset + items.length : null }, 200, request, env);
 }
 
+const LIBRARY_ARCHIVE_SYNC_INTERVAL_MS = 60_000;
+
+async function shouldSyncLibraryArchives(env) {
+  const row = await env.SUMMARY_DB.prepare(
+    "SELECT checked_at FROM library_sync_state WHERE sync_key = ?",
+  ).bind("archives").first();
+  const checkedAt = row?.checked_at ? Date.parse(row.checked_at) : NaN;
+  return !Number.isFinite(checkedAt) || Date.now() - checkedAt >= LIBRARY_ARCHIVE_SYNC_INTERVAL_MS;
+}
+
+async function markLibraryArchivesSynced(env) {
+  const now = new Date().toISOString();
+  await env.SUMMARY_DB.prepare(
+    "INSERT INTO library_sync_state (sync_key, checked_at) VALUES (?, ?) ON CONFLICT(sync_key) DO UPDATE SET checked_at = excluded.checked_at",
+  ).bind("archives", now).run();
+}
+
 async function importMissingLibraryArchives(request, env) {
   const known = await env.SUMMARY_DB.prepare("SELECT video_id FROM summaries").all();
-  const knownIds = new Set((known.results || []).map((row) => row.video_id));
+  const knownRecords = known.results || [];
+  const knownIds = new Set(knownRecords.map((row) => row.video_id));
   const token = await createInstallationToken(env, { contents: "read" });
   const repo = `${env.REPOSITORY_OWNER}/${env.REPOSITORY_NAME}`;
   const listingUrl = new URL(`${GITHUB_API}/repos/${repo}/contents/learning-bank`);
   listingUrl.searchParams.set("ref", env.WORKFLOW_REF);
   const listingResponse = await fetch(listingUrl, { headers: githubHeaders(token), signal: AbortSignal.timeout(12000) });
-  if (listingResponse.status === 404) return;
+  if (listingResponse.status === 404) {
+    for (let index = 0; index < knownRecords.length; index += 20) {
+      await removeLibraryRows(env,knownRecords.slice(index,index + 20).map((row) => row.video_id));
+    }
+    return false;
+  }
   if (!listingResponse.ok) throw new Error("archive_listing_unavailable");
   const files = await listingResponse.json().catch(() => null);
   if (!Array.isArray(files)) throw new Error("archive_listing_invalid");
-  const missing = files
-    .filter((file) => file?.type === "file" && /^([A-Za-z0-9_-]{11})\.json\.gz$/.test(file.name || ""))
-    .filter((file) => !knownIds.has(file.name.slice(0, -8)))
-    .slice(0, 20);
-  for (const file of missing) {
+  const archiveFiles = files
+    .filter((file) => file?.type === "file" && /^([A-Za-z0-9_-]{11})\.json\.gz$/.test(file.name || ""));
+  const archivedIds = new Set(archiveFiles.map((file) => file.name.slice(0,-8)));
+  const staleIds = [...knownIds].filter((videoId) => !archivedIds.has(videoId));
+  for (let index = 0; index < staleIds.length; index += 20) {
+    await removeLibraryRows(env,staleIds.slice(index,index + 20));
+  }
+  const missing = archiveFiles
+    .filter((file) => !knownIds.has(file.name.slice(0, -8)));
+  const batch = missing.slice(0, 20);
+  for (const file of batch) {
     const videoId = file.name.slice(0, -8);
     const contentUrl = new URL(`${GITHUB_API}/repos/${repo}/contents/learning-bank/${file.name}`);
     contentUrl.searchParams.set("ref", env.WORKFLOW_REF);
@@ -827,9 +909,23 @@ async function importMissingLibraryArchives(request, env) {
       output_language: record.output_language || "en",
       summaries: record.summaries,
       keywords: Array.isArray(record.keywords) ? record.keywords : [],
+      channel: record.channel || null,
+      channel_url: record.channel_url || null,
+      video_language: record.video_language || null,
+      upload_date: record.upload_date || null,
+      upload_datetime: record.upload_datetime || null,
+      duration_seconds: record.duration_seconds ?? null,
+      transcript_language: record.transcript_language || null,
+      transcript_type: record.transcript_type || null,
+      transcript_is_auto_translated: record.transcript_is_auto_translated === true,
+      summary_formats: Array.isArray(record.summary_formats) ? record.summary_formats : Object.keys(record.summaries || {}),
+      transcript: typeof record.transcript === "string" ? record.transcript : "",
+      reproducibility: record.reproducibility && typeof record.reproducibility === "object" ? record.reproducibility : {},
+      summarized_at: record.summarized_at || null,
     }, request, env);
     if (!saved.ok) throw new Error("archive_record_invalid");
   }
+  return missing.length > batch.length;
 }
 
 async function getLibraryKeywords(request, env) {
@@ -852,7 +948,7 @@ async function getLibraryVideo(request, env, videoId) {
   }
   if (!env.SUMMARY_DB) return jsonResponse({ ok: false, error: "library_unavailable" }, 503, request, env);
   const row = await env.SUMMARY_DB.prepare(
-    "SELECT video_id, title, video_url, summarized_at, output_language, summaries_json, keywords_json FROM summaries WHERE video_id = ?",
+    "SELECT video_id, title, video_url, summarized_at, output_language, summaries_json, keywords_json, channel_name, channel_url, video_language, upload_date, upload_datetime, duration_seconds, transcript_language, transcript_type, transcript_is_auto_translated, summary_formats_json, transcript, reproducibility_json FROM summaries WHERE video_id = ?",
   ).bind(videoId).first();
   if (!row) return jsonResponse({ ok: false, error: "not_found" }, 404, request, env);
   return jsonResponse({
@@ -865,6 +961,18 @@ async function getLibraryVideo(request, env, videoId) {
       output_language: row.output_language,
       summaries: parseJsonObject(row.summaries_json),
       keywords: parseJsonArray(row.keywords_json),
+      channel: row.channel_name,
+      channel_url: row.channel_url,
+      video_language: row.video_language,
+      upload_date: row.upload_date,
+      upload_datetime: row.upload_datetime,
+      duration_seconds: row.duration_seconds,
+      transcript_language: row.transcript_language,
+      transcript_type: row.transcript_type,
+      transcript_is_auto_translated: Boolean(row.transcript_is_auto_translated),
+      summary_formats: parseJsonArray(row.summary_formats_json),
+      transcript: row.transcript || "",
+      reproducibility: parseJsonObject(row.reproducibility_json),
     },
   }, 200, request, env);
 }
@@ -954,6 +1062,19 @@ async function syncLibraryRecord(request, env) {
       output_language: record.output_language || body.output_language || "en",
       summaries: record.summaries,
       keywords: Array.isArray(record.keywords) ? record.keywords : [],
+      channel: record.channel || null,
+      channel_url: record.channel_url || null,
+      video_language: record.video_language || null,
+      upload_date: record.upload_date || null,
+      upload_datetime: record.upload_datetime || null,
+      duration_seconds: record.duration_seconds ?? null,
+      transcript_language: record.transcript_language || null,
+      transcript_type: record.transcript_type || null,
+      transcript_is_auto_translated: record.transcript_is_auto_translated === true,
+      summary_formats: Array.isArray(record.summary_formats) ? record.summary_formats : Object.keys(record.summaries || {}),
+      transcript: typeof record.transcript === "string" ? record.transcript : "",
+      summarized_at: record.summarized_at || null,
+      reproducibility: record.reproducibility && typeof record.reproducibility === "object" ? record.reproducibility : {},
     }, request, env);
     if (!saved.ok) {
       await writeLibrarySyncStatus(run, body.request_id, "library_sync_failed", appToken, env).catch(() => {});
@@ -1001,22 +1122,41 @@ async function persistLibraryRecord(body, request, env) {
     return jsonResponse({ ok: false, error: "invalid_record" }, 400, request, env);
   }
   const videoId = new URL(canonicalUrl).searchParams.get("v");
+  const metadataStrings = ["channel", "channel_url", "video_language", "upload_date", "upload_datetime", "transcript_language", "transcript_type"];
+  const summaryFormats = body.summary_formats ?? Object.keys(body.summaries || {});
   if (body.video_id !== videoId || typeof body.title !== "string" || !body.title.trim() || body.title.length > 1000 ||
       typeof body.output_language !== "string" || !/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(body.output_language) ||
       !body.summaries || typeof body.summaries !== "object" || Array.isArray(body.summaries) ||
       Object.keys(body.summaries).some((name) => !["concise", "detailed", "key_takeaways", "critical"].includes(name)) ||
       Object.keys(body.summaries).length === 0 ||
       Object.values(body.summaries).some((summary) => typeof summary !== "string" || summary.length > 200_000) ||
-      !Array.isArray(body.keywords) || body.keywords.length > 3) {
+      !Array.isArray(body.keywords) || body.keywords.length > 3 ||
+      metadataStrings.some((field) => body[field] != null && (typeof body[field] !== "string" || body[field].length > 500)) ||
+      (body.upload_date != null && !/^\d{4}-\d{2}-\d{2}$/.test(body.upload_date)) ||
+      (body.upload_datetime != null && !Number.isFinite(Date.parse(body.upload_datetime))) ||
+      (body.duration_seconds != null && (!Number.isFinite(body.duration_seconds) || body.duration_seconds < 0 || body.duration_seconds > 86400)) ||
+      (body.transcript_is_auto_translated != null && typeof body.transcript_is_auto_translated !== "boolean") ||
+      !Array.isArray(summaryFormats) || summaryFormats.length > 4 ||
+      summaryFormats.some((name) => !["concise", "detailed", "key_takeaways", "critical"].includes(name)) ||
+      (body.transcript != null && (typeof body.transcript !== "string" || body.transcript.length > 500_000))) {
+    return jsonResponse({ ok: false, error: "invalid_record" }, 400, request, env);
+  }
+  const reproducibility = body.reproducibility == null ? {} : body.reproducibility;
+  if (!reproducibility || typeof reproducibility !== "object" || Array.isArray(reproducibility) || JSON.stringify(reproducibility).length > 100_000) {
     return jsonResponse({ ok: false, error: "invalid_record" }, 400, request, env);
   }
   const keywordRecords = normalizeKeywords(body.keywords);
   const keywords = keywordRecords.map((item) => item.keyword);
+  const summarizedAt = typeof body.summarized_at === "string" && Number.isFinite(Date.parse(body.summarized_at))
+    ? body.summarized_at : new Date().toISOString();
   const now = new Date().toISOString();
   const statements = [
     env.SUMMARY_DB.prepare(
-      "INSERT INTO summaries (video_id, title, video_url, summarized_at, output_language, summaries_json, keywords_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(video_id) DO UPDATE SET title=excluded.title, video_url=excluded.video_url, summarized_at=excluded.summarized_at, output_language=excluded.output_language, summaries_json=excluded.summaries_json, keywords_json=excluded.keywords_json, updated_at=excluded.updated_at",
-    ).bind(videoId, body.title.trim(), canonicalUrl, now, body.output_language, JSON.stringify(body.summaries), JSON.stringify(keywords), now),
+      "INSERT INTO summaries (video_id, title, video_url, summarized_at, output_language, summaries_json, keywords_json, updated_at, channel_name, video_language, upload_date, upload_datetime, duration_seconds, transcript_language, transcript_type, transcript_is_auto_translated, summary_formats_json, transcript, channel_url, reproducibility_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(video_id) DO UPDATE SET title=excluded.title, video_url=excluded.video_url, summarized_at=excluded.summarized_at, output_language=excluded.output_language, summaries_json=excluded.summaries_json, keywords_json=excluded.keywords_json, updated_at=excluded.updated_at, channel_name=excluded.channel_name, video_language=excluded.video_language, upload_date=excluded.upload_date, upload_datetime=excluded.upload_datetime, duration_seconds=excluded.duration_seconds, transcript_language=excluded.transcript_language, transcript_type=excluded.transcript_type, transcript_is_auto_translated=excluded.transcript_is_auto_translated, summary_formats_json=excluded.summary_formats_json, transcript=excluded.transcript, channel_url=excluded.channel_url, reproducibility_json=excluded.reproducibility_json",
+    ).bind(videoId, body.title.trim(), canonicalUrl, summarizedAt, body.output_language, JSON.stringify(body.summaries), JSON.stringify(keywords), now,
+      body.channel || null, body.video_language || null, body.upload_date || null, body.upload_datetime || null,
+      body.duration_seconds ?? null, body.transcript_language || null, body.transcript_type || null,
+      body.transcript_is_auto_translated ? 1 : 0, JSON.stringify(summaryFormats), body.transcript || "", body.channel_url || null, JSON.stringify(reproducibility)),
     ...keywordRecords.map(({ keyword, normalized }) => env.SUMMARY_DB.prepare(
       "INSERT OR IGNORE INTO library_keywords (normalized, keyword) VALUES (?, ?)",
     ).bind(normalized, keyword)),
@@ -1603,4 +1743,113 @@ async function resendLibrary(request, env) {
   }
   const response = await fetch(`${GITHUB_API}/repos/${env.REPOSITORY_OWNER}/${env.REPOSITORY_NAME}/actions/workflows/resend-library.yml/dispatches`, {method:"POST", headers:githubHeaders(token),body:JSON.stringify({ref:env.WORKFLOW_REF,inputs:{video_ids:JSON.stringify(ids)}})});
   return jsonResponse({ok:response.ok},response.ok ? 202 : 502,request,env);
+}
+
+async function deleteLibrary(request, env) {
+  if (!isAllowedPagesOrigin(request, env) || !await hasOwnerSession(request, env)) {
+    return jsonResponse({ok:false,error:"unauthorized"},401,request,env);
+  }
+  const body = await readJsonLimited(request).catch(() => null);
+  const ids = body?.video_ids;
+  if (!Array.isArray(ids) || !ids.length || ids.length > 20 ||
+      ids.some(id => typeof id !== "string" || !/^[A-Za-z0-9_-]{11}$/.test(id)) ||
+      new Set(ids).size !== ids.length) {
+    return jsonResponse({ok:false,error:"invalid_selection"},400,request,env);
+  }
+  if (!env.SUMMARY_DB) return jsonResponse({ok:false,error:"library_unavailable"},503,request,env);
+
+  const requestId = crypto.randomUUID().replaceAll("-", "");
+  let token;
+  await env.SUMMARY_DB.prepare(
+    "INSERT INTO pending_library_deletions (request_id, video_ids_json, created_at) VALUES (?, ?, ?)",
+  ).bind(requestId,JSON.stringify(ids),new Date().toISOString()).run();
+  try {
+    // The GitHub App only needs Actions permission here. The private workflow
+    // uses its repository GITHUB_TOKEN (contents:write) for the actual commit.
+    token = await createInstallationToken(env, {actions:"write"});
+  } catch {
+    await env.SUMMARY_DB.prepare("DELETE FROM pending_library_deletions WHERE request_id = ?").bind(requestId).run();
+    return jsonResponse({ok:false,error:"delete_workflow_unavailable"},502,request,env);
+  }
+  const repo = `${env.REPOSITORY_OWNER}/${env.REPOSITORY_NAME}`;
+  const response = await fetch(`${GITHUB_API}/repos/${repo}/actions/workflows/delete-library.yml/dispatches`, {
+    method:"POST", headers:githubHeaders(token),
+    body:JSON.stringify({ref:env.WORKFLOW_REF,inputs:{request_id:requestId,video_ids:JSON.stringify(ids)}}),
+    signal:AbortSignal.timeout(12000),
+  }).catch(() => null);
+  if (!response?.ok) {
+    await env.SUMMARY_DB.prepare("DELETE FROM pending_library_deletions WHERE request_id = ?").bind(requestId).run();
+    return jsonResponse({ok:false,error:response?.status === 404 ? "delete_workflow_unavailable" : "delete_workflow_dispatch_failed"},502,request,env);
+  }
+  return jsonResponse({
+    ok:true,state:"queued",request_id:requestId,
+    actions_url:`https://github.com/${repo}/actions/workflows/delete-library.yml`,
+  },202,request,env);
+}
+
+async function getLibraryDeleteStatus(request, env, requestId) {
+  if (!isAllowedPagesOrigin(request, env) || !await hasOwnerSession(request, env)) {
+    return jsonResponse({ok:false,error:"unauthorized"},401,request,env);
+  }
+  if (!/^[a-f0-9]{32}$/.test(requestId || "")) return jsonResponse({ok:false,error:"invalid_request"},400,request,env);
+  if (!env.SUMMARY_DB) return jsonResponse({ok:false,error:"library_unavailable"},503,request,env);
+  let run;
+  try {
+    const token = await createInstallationToken(env,{actions:"read"});
+    const repo = `${env.REPOSITORY_OWNER}/${env.REPOSITORY_NAME}`;
+    const url = new URL(`${GITHUB_API}/repos/${repo}/actions/workflows/delete-library.yml/runs`);
+    url.searchParams.set("event","workflow_dispatch");
+    url.searchParams.set("branch",env.WORKFLOW_REF);
+    url.searchParams.set("per_page","50");
+    const response = await fetch(url,{headers:githubHeaders(token),signal:AbortSignal.timeout(10000)});
+    if (!response.ok) throw new Error("delete_workflow_status_unavailable");
+    const result = await response.json().catch(() => ({}));
+    run = (result.workflow_runs || []).find((item) => item.display_title === `Learning bank deletion ${requestId}`);
+  } catch {
+    return jsonResponse({ok:false,error:"delete_workflow_status_unavailable"},503,request,env);
+  }
+  if (!run) return jsonResponse({ok:true,state:"queued"},200,request,env);
+  const actionsUrl = `https://github.com/${env.REPOSITORY_OWNER}/${env.REPOSITORY_NAME}/actions/runs/${run.id}`;
+  if (run.status !== "completed") return jsonResponse({ok:true,state:run.status === "in_progress" ? "in_progress" : "queued",actions_url:actionsUrl},200,request,env);
+  if (run.conclusion !== "success") {
+    await env.SUMMARY_DB.prepare("DELETE FROM pending_library_deletions WHERE request_id = ?").bind(requestId).run().catch(() => {});
+    return jsonResponse({ok:false,state:"failed",error:"repository_delete_failed",actions_url:actionsUrl},200,request,env);
+  }
+  try {
+    const pending = await env.SUMMARY_DB.prepare(
+      "SELECT video_ids_json FROM pending_library_deletions WHERE request_id = ?",
+    ).bind(requestId).first();
+    if (pending?.video_ids_json) {
+      await removeLibraryRows(env,JSON.parse(pending.video_ids_json));
+      await env.SUMMARY_DB.prepare("DELETE FROM pending_library_deletions WHERE request_id = ?").bind(requestId).run();
+    }
+  } catch {
+    return jsonResponse({ok:false,state:"failed",error:"library_index_update_failed",actions_url:actionsUrl},503,request,env);
+  }
+  return jsonResponse({ok:true,state:"completed",actions_url:actionsUrl},200,request,env);
+}
+
+async function removeLibraryRows(env, ids) {
+  if (!Array.isArray(ids) || !ids.length || ids.length > 20 || ids.some((id) => !/^[A-Za-z0-9_-]{11}$/.test(id))) {
+    throw new Error("invalid_delete_ids");
+  }
+  const placeholders = ids.map(() => "?").join(",");
+  const remaining = await env.SUMMARY_DB.prepare(
+    `SELECT keywords_json FROM summaries WHERE video_id NOT IN (${placeholders})`,
+  ).bind(...ids).all();
+  const vocabulary = new Map();
+  for (const row of remaining.results || []) {
+    for (const keyword of parseJsonArray(row.keywords_json)) {
+      const item = normalizeKeywords([keyword])[0];
+      if (item && !vocabulary.has(item.normalized)) vocabulary.set(item.normalized,item.keyword);
+    }
+  }
+  const statements = [
+    env.SUMMARY_DB.prepare(`DELETE FROM summaries WHERE video_id IN (${placeholders})`).bind(...ids),
+    env.SUMMARY_DB.prepare("DELETE FROM library_keywords"),
+    ...[...vocabulary].map(([normalized,keyword]) => env.SUMMARY_DB.prepare(
+      "INSERT OR IGNORE INTO library_keywords (normalized, keyword) VALUES (?, ?)",
+    ).bind(normalized,keyword)),
+  ];
+  await env.SUMMARY_DB.batch(statements);
 }

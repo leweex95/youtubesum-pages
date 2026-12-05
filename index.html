@@ -8,7 +8,7 @@
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://youtubesum-submit.csibi-levente14.workers.dev; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
     <meta name="description" content="A personal, multi-stage YouTube workflow: caption retrieval, agentic ChatGPT summarization, optional Kaggle GPU speech recognition and narration, and private email delivery.">
     <title>YouTube Summary Desk · Personal project</title>
-    <link rel="stylesheet" href="styles.css?v=20261203-caption-layout3">
+    <link rel="stylesheet" href="styles.css?v=20261204-learning-bank-filter1">
     <link rel="stylesheet" href="theme.css?v=20261203-caption-layout3">
     <script src="theme.js" defer></script>
   </head>
@@ -56,13 +56,14 @@
         </header>
         <p id="library-feedback" role="status"></p>
         <div class="library-controls">
-          <label for="library-search">Search videos <input id="library-search" type="search" placeholder="Title, channel, language, or keyword"></label>
-          <label for="library-keyword-filter">Filter by keyword <select id="library-keyword-filter"><option value="">All keywords</option></select></label>
+          <label for="library-search">Search <input id="library-search" type="search" placeholder="Title, channel, language, or keyword"></label>
+          <div class="library-keyword-control"><span>Keywords</span><button id="library-keyword-toggle" type="button" aria-expanded="false" aria-controls="library-keyword-options" title="Filter by one or more keywords">All keywords</button><div id="library-keyword-options" class="library-keyword-options" role="group" aria-label="Filter by keywords" hidden></div></div>
         </div>
         <div class="library-table-wrap">
           <table id="library-table">
             <thead><tr>
               <th scope="col" aria-label="Select"></th>
+              <th scope="col" aria-label="Thumbnail"></th>
               <th scope="col" aria-sort="none"><button type="button" data-library-sort="title">Video</button></th>
               <th scope="col" aria-sort="none"><button type="button" data-library-sort="channel">Channel</button></th>
               <th scope="col" aria-sort="none"><button type="button" data-library-sort="video_language">Video language</button></th>
@@ -187,17 +188,22 @@
 
       </section>
     </main>
-    <script src="app.js?v=20261204-learning-bank2" defer></script>
+    <script src="app.js?v=20261204-learning-bank3" defer></script>
   <dialog id="library-detail" class="library-detail-dialog" aria-labelledby="library-detail-title">
     <article class="library-detail-card">
       <header class="library-detail-header">
         <div><p class="library-eyebrow">VIDEO NOTES</p><h2 id="library-detail-title"></h2><a id="library-watch-link" target="_blank" rel="noopener noreferrer">Watch on YouTube ↗</a></div>
         <button id="close-library-detail" class="library-detail-close" type="button" aria-label="Close video details">×</button>
       </header>
-      <div class="library-detail-layout">
+      <div class="library-detail-tabs" role="tablist" aria-label="Video details">
+        <button id="library-notes-tab" type="button" role="tab" aria-selected="true" aria-controls="library-notes-panel">Video notes</button>
+        <button id="library-trace-tab" type="button" role="tab" aria-selected="false" aria-controls="library-trace-panel" tabindex="-1">Run reproducibility</button>
+      </div>
+      <div id="library-notes-panel" class="library-detail-layout" role="tabpanel" aria-labelledby="library-notes-tab">
         <section class="library-transcript-column" aria-labelledby="library-transcript-heading"><h3 id="library-transcript-heading">Full transcript</h3><p id="library-transcript-language" class="library-subline"></p><pre id="library-transcript"></pre></section>
         <section class="library-notes-column" aria-labelledby="library-summary-heading"><h3 id="library-summary-heading">Summary and metadata</h3><dl id="library-metadata" class="library-metadata"></dl><div id="library-detail-keywords" class="library-detail-keywords"></div><div id="library-summaries" class="library-summaries"></div></section>
       </div>
+      <section id="library-trace-panel" class="library-trace-panel" role="tabpanel" aria-labelledby="library-trace-tab" hidden><p>Recorded inputs and execution details for this archived run.</p><div id="library-reproducibility"></div></section>
     </article>
   </dialog>
   <dialog id="library-delete-confirm" class="library-delete-dialog" aria-labelledby="library-delete-title">

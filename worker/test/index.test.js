@@ -22,7 +22,10 @@ const baseEnv = {
 function memoryLibraryDb() {
   const videos = new Map();
   const keywords = new Map();
+  const syncState = new Map();
+  const pendingDeletes = new Map();
   return {
+    seedVideo(id, record) { videos.set(id, record); },
     prepare(sql) {
       let values = [];
       return {
@@ -31,6 +34,10 @@ function memoryLibraryDb() {
         async all() {
           if (sql === "SELECT video_id FROM summaries") {
             return { results: [...videos.keys()].map((video_id) => ({ video_id })) };
+          }
+          if (sql.startsWith("SELECT keywords_json FROM summaries WHERE video_id NOT IN")) {
+            const excluded = new Set(values);
+            return { results: [...videos.entries()].filter(([id]) => !excluded.has(id)).map(([, row]) => ({ keywords_json: row.keywords_json })) };
           }
           if (sql.includes("FROM library_keywords")) {
             return { results: [...keywords.values()].sort((a, b) => a.normalized.localeCompare(b.normalized)) };
@@ -44,11 +51,20 @@ function memoryLibraryDb() {
         },
         async first() {
           if (sql.includes("COUNT(*)")) return { total: videos.size };
+          if (sql.includes("FROM library_sync_state")) return syncState.has(values[0]) ? {checked_at:syncState.get(values[0])} : null;
+          if (sql.includes("FROM pending_library_deletions")) return pendingDeletes.has(values[0]) ? {video_ids_json:pendingDeletes.get(values[0])} : null;
           if (sql.includes("WHERE video_id =")) {
             const row = videos.get(values[0]);
             return row ? { ...row } : null;
           }
           return null;
+        },
+        async run() {
+          if (sql.startsWith("INSERT INTO library_sync_state")) syncState.set(values[0], values[1]);
+          else if (sql.startsWith("DELETE FROM summaries WHERE video_id =")) videos.delete(values[0]);
+          else if (sql.startsWith("INSERT INTO pending_library_deletions")) pendingDeletes.set(values[0],values[1]);
+          else if (sql.startsWith("DELETE FROM pending_library_deletions")) pendingDeletes.delete(values[0]);
+          return { success:true };
         },
       };
     },
@@ -59,9 +75,17 @@ function memoryLibraryDb() {
           videos.set(values[0], {
             video_id: values[0], title: values[1], video_url: values[2], summarized_at: values[3],
             output_language: values[4], summaries_json: values[5], keywords_json: values[6], updated_at: values[7],
+            channel_name: values[8], video_language: values[9], upload_date: values[10], upload_datetime: values[11],
+            duration_seconds: values[12], transcript_language: values[13], transcript_type: values[14],
+            transcript_is_auto_translated: values[15], summary_formats_json: values[16], transcript: values[17],
+            channel_url: values[18], reproducibility_json: values[19],
           });
         } else if (statement.sql.startsWith("INSERT OR IGNORE INTO library_keywords")) {
           if (!keywords.has(values[0])) keywords.set(values[0], { normalized: values[0], keyword: values[1] });
+        } else if (statement.sql.startsWith("DELETE FROM summaries WHERE video_id IN")) {
+          for (const id of values) videos.delete(id);
+        } else if (statement.sql === "DELETE FROM library_keywords") {
+          keywords.clear();
         }
       }
       return [];
@@ -167,6 +191,12 @@ test("CORS preflight permits only the Pages origin and dispatch headers", async 
     },
   }), baseEnv);
   assert.equal(libraryOptions.status, 204);
+
+  const libraryDeleteStatusOptions = await handleRequest(new Request("https://bridge.workers.dev/api/library/delete/0123456789abcdef0123456789abcdef", {
+    method:"OPTIONS",
+    headers:{Origin:baseEnv.PAGES_ORIGIN,"Access-Control-Request-Method":"GET","Access-Control-Request-Headers":"authorization"},
+  }),baseEnv);
+  assert.equal(libraryDeleteStatusOptions.status,204);
 
   const denied = await handleRequest(new Request("https://bridge.workers.dev/api/dispatch", {
     method: "OPTIONS",
@@ -863,6 +893,8 @@ test("prompt persistence and resend require the owner and reject malformed chang
     ["/api/prompts", {name:"concise",text:"missing placeholders"}],
     ["/api/library/resend", {video_ids:["../../secrets"]}],
     ["/api/library/resend", {video_ids:[]}],
+    ["/api/library/delete", {video_ids:["../../secrets"]}],
+    ["/api/library/delete", {video_ids:[]}],
   ]) {
     const request = token => new Request(`https://bridge.workers.dev${path}`, {method:"POST",headers:{Origin:baseEnv.PAGES_ORIGIN,"Content-Type":"application/json",...(token ? {Authorization:`Bearer ${token}`} : {})},body:JSON.stringify(body)});
     assert.equal((await handleRequest(request(),baseEnv)).status,401);
@@ -878,13 +910,28 @@ test("Learning bank imports legacy private GitHub archives before listing D1", a
   );
   const pkcs8 = Buffer.from(await crypto.subtle.exportKey("pkcs8", generated.privateKey));
   const privateKey = createPrivateKey({ key: pkcs8, format: "der", type: "pkcs8" }).export({ format: "pem", type: "pkcs1" }).toString();
-  const env = { ...baseEnv, GITHUB_APP_PRIVATE_KEY: privateKey, SUMMARY_DB: memoryLibraryDb() };
+  const db = memoryLibraryDb();
+  db.seedVideo("jNQXAC9IVRw",{video_id:"jNQXAC9IVRw",keywords_json:'["obsolete"]'});
+  const env = { ...baseEnv, GITHUB_APP_PRIVATE_KEY: privateKey, SUMMARY_DB: db };
   const archive = {
     title: "Archived video",
     video_id: "H-XChPzuhX4",
     output_language: "hu",
     keywords: ["history"],
+    channel: "Archive channel",
+    channel_url: "https://www.youtube.com/@archive-channel",
+    video_language: "hu",
+    upload_date: "2024-01-02",
+    upload_datetime: "2024-01-02T03:04:05Z",
+    duration_seconds: 300,
+    transcript_language: "hu",
+    transcript_type: "manual",
+    transcript_is_auto_translated: false,
+    summary_formats: ["concise"],
+    transcript: "Full transcript text.",
+    summarized_at: "2026-12-03T20:00:00Z",
     summaries: { concise: "Archived summary." },
+    reproducibility: { request: { stt_engine: "kaggle-small" }, kaggle: { run_url: "https://www.kaggle.com/code/demo/run/123" }, cost: { kaggle_usd: 0 } },
     audio_opus: { concise: "YXVkaW8=" },
   };
   const compressed = gzipSync(JSON.stringify(archive)).toString("base64");
@@ -917,12 +964,32 @@ test("Learning bank imports legacy private GitHub archives before listing D1", a
     assert.equal(result.total, 1);
     assert.equal(result.items[0].video_id, "H-XChPzuhX4");
     assert.equal(result.items[0].title, "Archived video");
+    assert.equal(result.items[0].channel, "Archive channel");
+    assert.equal(result.items[0].channel_url, "https://www.youtube.com/@archive-channel");
+    assert.equal(result.items[0].video_language, "hu");
+    assert.equal(result.items[0].upload_datetime, "2024-01-02T03:04:05Z");
+    assert.equal(await db.prepare("SELECT video_id FROM summaries WHERE video_id = ?").bind("jNQXAC9IVRw").first(),null);
+    const detailResponse = await handleRequest(new Request("https://bridge.workers.dev/api/library/video/H-XChPzuhX4", {
+      headers: { Origin: env.PAGES_ORIGIN, Authorization: `Bearer ${session.token}` },
+    }), env);
+    const detail = await detailResponse.json();
+    assert.equal(detail.item.transcript, "Full transcript text.");
+    assert.equal(detail.item.transcript_language, "hu");
+    assert.deepEqual(detail.item.summaries, { concise: "Archived summary." });
+    assert.deepEqual(detail.item.reproducibility, archive.reproducibility);
     assert.ok(calls.some(({ url }) => url.includes("/contents/learning-bank/H-XChPzuhX4.json.gz?ref=main")));
+
+    const listingCallsBeforeCacheHit = calls.filter(({url}) => url.includes("/contents/learning-bank?ref=main")).length;
+    const cachedResponse = await handleRequest(new Request("https://bridge.workers.dev/api/library", {
+      headers: { Origin: env.PAGES_ORIGIN, Authorization: `Bearer ${session.token}` },
+    }), env);
+    assert.equal(cachedResponse.status, 200);
+    assert.equal(calls.filter(({url}) => url.includes("/contents/learning-bank?ref=main")).length, listingCallsBeforeCacheHit);
 
     globalThis.fetch = async (input) => String(input).endsWith("/app/installations/67890/access_tokens")
       ? Response.json({ token: "temporary-installation-token" }, { status: 201 })
       : new Response("forbidden", { status: 403 });
-    const unavailable = await handleRequest(new Request("https://bridge.workers.dev/api/library", {
+    const unavailable = await handleRequest(new Request("https://bridge.workers.dev/api/library?refresh=1", {
       headers: { Origin: env.PAGES_ORIGIN, Authorization: `Bearer ${session.token}` },
     }), env);
     assert.equal(unavailable.status, 503);
@@ -930,4 +997,210 @@ test("Learning bank imports legacy private GitHub archives before listing D1", a
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("Learning bank thumbnail proxy validates IDs and falls through YouTube image variants", async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (input) => {
+    calls.push(String(input));
+    if (calls.length === 1) return new Response("missing", { status: 404 });
+    return new Response(new Uint8Array([0xff, 0xd8, 0xff]), { status: 200, headers: { "Content-Type": "image/jpeg" } });
+  };
+  try {
+    const invalid = await handleRequest(new Request("https://bridge.workers.dev/api/library/thumbnail/not-a-video-id"), baseEnv);
+    assert.equal(invalid.status, 404);
+    assert.equal(calls.length, 0);
+
+    const response = await handleRequest(new Request("https://bridge.workers.dev/api/library/thumbnail/W71_vZ4wfL4", {
+      headers: { Origin: baseEnv.PAGES_ORIGIN },
+    }), baseEnv);
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get("Content-Type"), /^image\//);
+    assert.match(response.headers.get("Cache-Control"), /s-maxage=604800/);
+    assert.equal(response.headers.get("Access-Control-Allow-Origin"), baseEnv.PAGES_ORIGIN);
+    assert.deepEqual([...new Uint8Array(await response.arrayBuffer())], [0xff, 0xd8, 0xff]);
+    assert.deepEqual(calls, [
+      "https://i.ytimg.com/vi/W71_vZ4wfL4/mqdefault.jpg",
+      "https://i.ytimg.com/vi/W71_vZ4wfL4/hqdefault.jpg",
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Learning bank deletion dispatches through Actions and removes D1 only after the commit succeeds", async () => {
+  const generated = await crypto.subtle.generateKey(
+    { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: Uint8Array.of(1, 0, 1), hash: "SHA-256" },
+    true,
+    ["sign", "verify"],
+  );
+  const pkcs8 = Buffer.from(await crypto.subtle.exportKey("pkcs8", generated.privateKey));
+  const privateKey = createPrivateKey({ key: pkcs8, format: "der", type: "pkcs8" }).export({ format: "pem", type: "pkcs1" }).toString();
+  const db = memoryLibraryDb();
+  const videoId = "jNQXAC9IVRw";
+  db.seedVideo(videoId, {
+    video_id:videoId, title:"Saved video", video_url:`https://www.youtube.com/watch?v=${videoId}`,
+    summarized_at:"2026-12-04T11:00:00Z", output_language:"en", summaries_json:'{"concise":"Notes"}',
+    keywords_json:'["history"]', updated_at:"2026-12-04T11:00:00Z",
+  });
+  const env = { ...baseEnv, GITHUB_APP_PRIVATE_KEY: privateKey, SUMMARY_DB: db };
+  const session = await createSessionToken("leweex95", "74991597", env);
+  const originalFetch = globalThis.fetch;
+  let deletionRun = {id:123,status:"queued",display_title:"Learning bank deletion 0123456789abcdef0123456789abcdef"};
+  let dispatchBody;
+  const requestedPermissions=[];
+  globalThis.fetch = async (input, init = {}) => {
+    const url = String(input);
+    if (url.endsWith("/app/installations/67890/access_tokens")) {
+      requestedPermissions.push(JSON.parse(init.body).permissions);
+      return Response.json({token:"temporary-installation-token"},{status:201});
+    }
+    if (url.endsWith("/actions/workflows/delete-library.yml/dispatches")) {
+      dispatchBody=JSON.parse(init.body);
+      return new Response(null,{status:204});
+    }
+    if (url.includes("/actions/workflows/delete-library.yml/runs?")) {
+      return Response.json({workflow_runs:[deletionRun]});
+    }
+    throw new Error(`Unexpected GitHub request: ${url}`);
+  };
+  try {
+    const request = new Request("https://bridge.workers.dev/api/library/delete", {
+      method:"POST", headers:{Origin:env.PAGES_ORIGIN,Authorization:`Bearer ${session.token}`,"Content-Type":"application/json"},
+      body:JSON.stringify({video_ids:[videoId]}),
+    });
+    const response = await handleRequest(request,env);
+    assert.equal(response.status,202);
+    const queued=await response.json();
+    assert.equal(queued.state,"queued");
+    assert.equal(dispatchBody.ref,"main");
+    assert.deepEqual(JSON.parse(dispatchBody.inputs.video_ids),[videoId]);
+    assert.equal(dispatchBody.inputs.request_id,queued.request_id);
+    assert.notEqual((await db.prepare("SELECT video_id FROM summaries WHERE video_id = ?").bind(videoId).first()),null);
+
+    deletionRun={...deletionRun,status:"completed",conclusion:"success",display_title:`Learning bank deletion ${queued.request_id}`};
+    const status=await handleRequest(new Request(`https://bridge.workers.dev/api/library/delete/${queued.request_id}`,{
+      headers:{Origin:env.PAGES_ORIGIN,Authorization:`Bearer ${session.token}`},
+    }),env);
+    assert.equal(status.status,200);
+    assert.equal((await status.json()).state,"completed");
+    assert.deepEqual(requestedPermissions,[{actions:"write"},{actions:"read"}]);
+    assert.equal((await db.prepare("SELECT video_id FROM summaries WHERE video_id = ?").bind(videoId).first()),null);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Learning bank deletion never requests GitHub App contents:write", async () => {
+  const generated = await crypto.subtle.generateKey(
+    { name:"RSASSA-PKCS1-v1_5",modulusLength:2048,publicExponent:Uint8Array.of(1,0,1),hash:"SHA-256" },true,["sign","verify"],
+  );
+  const pkcs8=Buffer.from(await crypto.subtle.exportKey("pkcs8",generated.privateKey));
+  const privateKey=createPrivateKey({key:pkcs8,format:"der",type:"pkcs8"}).export({format:"pem",type:"pkcs1"}).toString();
+  const env={...baseEnv,GITHUB_APP_PRIVATE_KEY:privateKey,SUMMARY_DB:memoryLibraryDb()};
+  const session=await createSessionToken("leweex95","74991597",env);
+  const originalFetch=globalThis.fetch;
+  globalThis.fetch=async (input,init={})=>{
+    if(String(input).endsWith("/app/installations/67890/access_tokens")){
+      const permissions=JSON.parse(init.body).permissions;
+      assert.deepEqual(permissions,{actions:"write"});
+      return Response.json({token:"temporary-installation-token"},{status:201});
+    }
+    if(String(input).endsWith("/actions/workflows/delete-library.yml/dispatches")) return new Response(null,{status:204});
+    throw new Error(`Unexpected GitHub request: ${String(input)}`);
+  };
+  try{
+    const response=await handleRequest(new Request("https://bridge.workers.dev/api/library/delete",{
+      method:"POST",headers:{Origin:env.PAGES_ORIGIN,Authorization:`Bearer ${session.token}`,"Content-Type":"application/json"},
+      body:JSON.stringify({video_ids:["jNQXAC9IVRw"]}),
+    }),env);
+    assert.equal(response.status,202);
+    assert.notEqual((await response.json()).error,"repository_delete_unavailable");
+  }finally{globalThis.fetch=originalFetch;}
+});
+
+test("missing default-branch deletion workflow returns a precise error and preserves the archive", async () => {
+  const generated=await crypto.subtle.generateKey(
+    {name:"RSASSA-PKCS1-v1_5",modulusLength:2048,publicExponent:Uint8Array.of(1,0,1),hash:"SHA-256"},true,["sign","verify"],
+  );
+  const pkcs8=Buffer.from(await crypto.subtle.exportKey("pkcs8",generated.privateKey));
+  const privateKey=createPrivateKey({key:pkcs8,format:"der",type:"pkcs8"}).export({format:"pem",type:"pkcs1"}).toString();
+  const db=memoryLibraryDb();
+  db.seedVideo("jNQXAC9IVRw",{video_id:"jNQXAC9IVRw",keywords_json:"[]"});
+  const env={...baseEnv,GITHUB_APP_PRIVATE_KEY:privateKey,SUMMARY_DB:db};
+  const session=await createSessionToken("leweex95","74991597",env);
+  const originalFetch=globalThis.fetch;
+  let dispatchBody;
+  globalThis.fetch=async (input,init={})=>{
+    if(String(input).endsWith("/app/installations/67890/access_tokens")) return Response.json({token:"temporary-installation-token"},{status:201});
+    if(String(input).endsWith("/actions/workflows/delete-library.yml/dispatches")){
+      dispatchBody=JSON.parse(init.body);
+      return Response.json({message:"Not Found"},{status:404});
+    }
+    throw new Error(`Unexpected GitHub request: ${String(input)}`);
+  };
+  try{
+    const response=await handleRequest(new Request("https://bridge.workers.dev/api/library/delete",{
+      method:"POST",headers:{Origin:env.PAGES_ORIGIN,Authorization:`Bearer ${session.token}`,"Content-Type":"application/json"},
+      body:JSON.stringify({video_ids:["jNQXAC9IVRw"]}),
+    }),env);
+    assert.equal(response.status,502);
+    assert.equal((await response.json()).error,"delete_workflow_unavailable");
+    assert.equal(dispatchBody.ref,"main");
+    assert.notEqual((await db.prepare("SELECT video_id FROM summaries WHERE video_id = ?").bind("jNQXAC9IVRw").first()),null);
+    assert.equal(await db.prepare("SELECT request_id FROM pending_library_deletions").first(),null);
+  }finally{globalThis.fetch=originalFetch;}
+});
+
+test("GitHub App permission failure has a precise new error and creates no false deletion", async () => {
+  const generated=await crypto.subtle.generateKey(
+    {name:"RSASSA-PKCS1-v1_5",modulusLength:2048,publicExponent:Uint8Array.of(1,0,1),hash:"SHA-256"},true,["sign","verify"],
+  );
+  const pkcs8=Buffer.from(await crypto.subtle.exportKey("pkcs8",generated.privateKey));
+  const privateKey=createPrivateKey({key:pkcs8,format:"der",type:"pkcs8"}).export({format:"pem",type:"pkcs1"}).toString();
+  const env={...baseEnv,GITHUB_APP_PRIVATE_KEY:privateKey,SUMMARY_DB:memoryLibraryDb()};
+  const session=await createSessionToken("leweex95","74991597",env);
+  const originalFetch=globalThis.fetch;
+  let workflowDispatched=false;
+  globalThis.fetch=async (input)=>{
+    if(String(input).endsWith("/app/installations/67890/access_tokens")) return Response.json({message:"Resource not accessible"},{status:422});
+    if(String(input).endsWith("/actions/workflows/delete-library.yml/dispatches")){workflowDispatched=true;return new Response(null,{status:204});}
+    throw new Error(`Unexpected GitHub request: ${String(input)}`);
+  };
+  try{
+    const response=await handleRequest(new Request("https://bridge.workers.dev/api/library/delete",{
+      method:"POST",headers:{Origin:env.PAGES_ORIGIN,Authorization:`Bearer ${session.token}`,"Content-Type":"application/json"},
+      body:JSON.stringify({video_ids:["jNQXAC9IVRw"]}),
+    }),env);
+    const body=await response.json();
+    assert.equal(response.status,502);
+    assert.equal(body.error,"delete_workflow_unavailable");
+    assert.notEqual(body.error,"repository_delete_unavailable");
+    assert.equal(workflowDispatched,false);
+  }finally{globalThis.fetch=originalFetch;}
+});
+
+test("failed archive deletion workflow keeps the Learning bank record", async () => {
+  const generated=await crypto.subtle.generateKey(
+    {name:"RSASSA-PKCS1-v1_5",modulusLength:2048,publicExponent:Uint8Array.of(1,0,1),hash:"SHA-256"},true,["sign","verify"],
+  );
+  const pkcs8=Buffer.from(await crypto.subtle.exportKey("pkcs8",generated.privateKey));
+  const privateKey=createPrivateKey({key:pkcs8,format:"der",type:"pkcs8"}).export({format:"pem",type:"pkcs1"}).toString();
+  const db=memoryLibraryDb();
+  db.seedVideo("jNQXAC9IVRw",{video_id:"jNQXAC9IVRw",keywords_json:"[]"});
+  const env={...baseEnv,GITHUB_APP_PRIVATE_KEY:privateKey,SUMMARY_DB:db};
+  const session=await createSessionToken("leweex95","74991597",env);
+  const originalFetch=globalThis.fetch;
+  globalThis.fetch=async (input)=>String(input).endsWith("/app/installations/67890/access_tokens")
+    ? Response.json({token:"temporary-installation-token"},{status:201})
+    : Response.json({workflow_runs:[{id:124,status:"completed",conclusion:"failure",display_title:"Learning bank deletion aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]});
+  try{
+    const response=await handleRequest(new Request("https://bridge.workers.dev/api/library/delete/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",{
+      headers:{Origin:env.PAGES_ORIGIN,Authorization:`Bearer ${session.token}`},
+    }),env);
+    assert.equal(response.status,200);
+    assert.equal((await response.json()).error,"repository_delete_failed");
+    assert.notEqual(await db.prepare("SELECT video_id FROM summaries WHERE video_id = ?").bind("jNQXAC9IVRw").first(),null);
+  }finally{globalThis.fetch=originalFetch;}
 });

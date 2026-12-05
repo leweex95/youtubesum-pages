@@ -53,3 +53,50 @@ test("walkthrough explains the data boundary and practical limits", async () => 
   assert.match(html, /regular code with explicit tests/);
   assert.match(html, /not a durable job service/);
 });
+
+test("Learning bank refreshes on demand and confirms permanent repository deletion", async () => {
+  const [html, script, css] = await Promise.all([read("index.html"), read("app.js"), read("styles.css")]);
+  assert.match(html, /id="refresh-library"[^>]*aria-label="Refresh learning bank"/);
+  assert.match(html, /id="delete-library"[^>]*disabled>Delete selected/);
+  assert.match(html, /id="library-delete-confirm"[^>]*aria-labelledby="library-delete-title"/);
+  assert.match(html, /This permanently removes the selected videos, transcripts, summaries, and narration files from the private repository and the Learning bank\./);
+  assert.match(html, /id="confirm-library-delete"[^>]*>Delete permanently/);
+  assert.match(script, /api\/library\/delete/);
+  assert.match(script, /delete_workflow_unavailable/);
+  assert.match(script, /not available on the repository’s default branch yet/);
+  assert.match(script, /refresh=1/);
+  assert.match(script, /Date\.now\(\) - libraryLoadedAt > 45_000/);
+  assert.match(css, /\.library-header-actions \{ display: flex;/);
+  assert.match(css, /\.library-delete-dialog::backdrop/);
+});
+
+test("Learning bank presents linked video metadata, multi-keyword filters, and a traceability tab", async () => {
+  const [html, script, css, worker, migration] = await Promise.all([
+    read("index.html"), read("app.js"), read("styles.css"), read("worker/src/index.js"), read("worker/migrations/0005_library_trace.sql"),
+  ]);
+  assert.match(html, /id="library-keyword-options"/);
+  assert.match(html, /aria-label="Filter by keywords"/);
+  assert.match(html, /styles\.css\?v=20261204-learning-bank-filter1/);
+  assert.match(html, /id="library-trace-tab"[^>]*>Run reproducibility/);
+  assert.match(html, /id="library-reproducibility"/);
+  assert.match(script, /new Set\(\)/);
+  assert.match(script, /selectedLibraryKeywords\.size/);
+  assert.match(script, /Intl\.DisplayNames/);
+  assert.match(script, /i\.ytimg\.com\/vi/);
+  assert.match(script, /img\.youtube\.com\/vi/);
+  assert.match(script, /\/api\/library\/thumbnail\//);
+  assert.match(script, /safeChannelUrl\(item\.channel_url\)/);
+  assert.match(script, /label === "Channel"/);
+  assert.match(script, /library-thumbnail-unavailable/);
+  assert.match(script, /thumbnailAttempt/);
+  assert.match(script, /Videos must match every selected keyword/);
+  assert.match(script, /exactTime\(value\)/);
+  assert.match(css, /\.library-thumbnail/);
+  assert.match(css, /justify-content: flex-end/);
+  assert.match(css, /\.library-keyword-options-head/);
+  assert.match(css, /\.library-keyword-options input\[type="checkbox"\][^{]*\{[^}]*flex: 0 0 14px/);
+  assert.match(css, /\.library-trace-panel/);
+  assert.match(worker, /reproducibility_json/);
+  assert.match(migration, /ADD COLUMN channel_url TEXT/);
+  assert.match(migration, /ADD COLUMN reproducibility_json TEXT NOT NULL DEFAULT '\{\}'/);
+});

@@ -1,0 +1,10 @@
+ALTER TABLE summaries ADD COLUMN channel_name TEXT;
+ALTER TABLE summaries ADD COLUMN video_language TEXT;
+ALTER TABLE summaries ADD COLUMN upload_date TEXT;
+ALTER TABLE summaries ADD COLUMN upload_datetime TEXT;
+ALTER TABLE summaries ADD COLUMN duration_seconds REAL;
+ALTER TABLE summaries ADD COLUMN transcript_language TEXT;
+ALTER TABLE summaries ADD COLUMN transcript_type TEXT;
+ALTER TABLE summaries ADD COLUMN transcript_is_auto_translated INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE summaries ADD COLUMN summary_formats_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE summaries ADD COLUMN transcript TEXT NOT NULL DEFAULT '';
