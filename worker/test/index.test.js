@@ -47,6 +47,10 @@ function memoryLibraryDb() {
             const entries = [...videos.values()].flatMap(row => (JSON.parse(row.knowledge_json || "null")?.entries || []).filter(e => !topic || e.topics.some(t => t.toLowerCase().includes(topic.toLowerCase()))).map(e => ({title: row.title, video_url: row.video_url, entry_json: JSON.stringify(e)})));
             return {results: entries.slice(offset, offset + limit)};
           }
+          if (sql.includes("AS source_video_id")) {
+            const all=new Map([...videos.values()].flatMap(row=>(JSON.parse(row.knowledge_json||"null")?.entries||[]).map(e=>[e.id,{...e,title:row.title}])));
+            return {results:[...videos.values()].flatMap(row=>JSON.parse(row.knowledge_json||"null")?.relations||[]).filter(r=>all.has(r.source)&&all.has(r.target)&&(all.get(r.source).video_id===values[0]||all.get(r.target).video_id===values[0])).map(r=>({...r,source_video_id:all.get(r.source).video_id,source_title:all.get(r.source).title,source_text:all.get(r.source).text,target_video_id:all.get(r.target).video_id,target_title:all.get(r.target).title,target_text:all.get(r.target).text}))};
+          }
           if (sql.includes("AS relation_json")) {
             const payloads = [...videos.values()].map(row => JSON.parse(row.knowledge_json || "null"));
             const all = new Set(payloads.flatMap(p => (p?.entries || []).map(e => e.id)));
@@ -973,6 +977,8 @@ test("Learning bank imports legacy private GitHub archives before listing D1", a
     assert.equal(detail.item.transcript_language, "hu");
     assert.deepEqual(detail.item.summaries, { concise: "Archived summary." });
     assert.deepEqual(detail.item.reproducibility, archive.reproducibility);
+    assert.deepEqual(detail.item.knowledge.topics, ["history"]);
+    assert.equal(detail.item.knowledge.entries.length, 1);
     assert.ok(calls.some(({ url }) => url.includes("/contents/learning-bank/H-XChPzuhX4.json.gz?ref=main")));
 
     const knowledgeUrl = "https://bridge.workers.dev/api/library/knowledge?topic=history";

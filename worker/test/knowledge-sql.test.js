@@ -18,8 +18,8 @@ test("D1 migration and real SQLite queries preserve source identity and exclude 
     assert.equal(files.at(-1), "0006_knowledge_index.sql");
     db.exec(readFileSync(new URL(files.at(-1),directory),"utf8"));
     assert.equal(db.prepare("SELECT knowledge_json FROM summaries").get().knowledge_json,null);
-    const a = {id:"a".repeat(64),video_id:"AAAAAAAAAAA",topics:["Science","Research"],event_date:"2025-01-01"};
-    const b = {id:"b".repeat(64),video_id:"BBBBBBBBBBB",topics:["Science"]};
+    const a = {id:"a".repeat(64),video_id:"AAAAAAAAAAA",topics:["Science","Research"],text:"First assertion",event_date:"2025-01-01"};
+    const b = {id:"b".repeat(64),video_id:"BBBBBBBBBBB",topics:["Science"],text:"Second assertion"};
     const relation = {source:b.id,target:a.id,relation:"DUPLICATE"};
     const knowledge = (entries,relations) => JSON.stringify({entries,relations});
     db.prepare("UPDATE summaries SET archive_sha=?, knowledge_json=?, upload_date=? WHERE video_id=?").run("1".repeat(40),knowledge([a],[]),"2026-01-01",a.video_id);
@@ -70,7 +70,19 @@ test("D1 migration and real SQLite queries preserve source identity and exclude 
     assert.equal(first.next_offset,1);
     assert.deepEqual(first.relations,[relation]);
     assert.equal((await get("&limit=1&offset=1")).items[0].id,b.id);
+    const detail = async id => {
+      const response=await handleRequest(new Request("https://bridge.workers.dev/api/library/video/"+id,{headers}),env);
+      assert.equal(response.status,200);
+      return (await response.json()).item.knowledge;
+    };
+    const firstDetail=await detail(a.video_id);
+    assert.deepEqual(firstDetail.topics,["Research","Science"]);
+    assert.equal(firstDetail.entries[0].text,"First assertion");
+    assert.equal(firstDetail.relations[0].source_entry.video_id,b.video_id);
+    assert.equal(firstDetail.relations[0].target_entry.text,"First assertion");
+    assert.equal((await detail(b.video_id)).relations[0].target_entry.video_id,a.video_id);
     db.prepare("DELETE FROM summaries WHERE video_id=?").run(a.video_id);
+    assert.deepEqual((await detail(b.video_id)).relations,[]);
     const result = await get();
     assert.deepEqual(result.items.map(e=>e.id),[b.id]);
     assert.deepEqual(result.relations,[]);

@@ -1132,9 +1132,42 @@ async function getLibraryVideo(request, env, videoId) {
   }
   if (!env.SUMMARY_DB) return jsonResponse({ ok: false, error: "library_unavailable" }, 503, request, env);
   const row = await env.SUMMARY_DB.prepare(
-    "SELECT video_id, title, video_url, summarized_at, output_language, summaries_json, keywords_json, channel_name, channel_url, video_language, upload_date, upload_datetime, duration_seconds, transcript_language, transcript_type, transcript_is_auto_translated, summary_formats_json, transcript, reproducibility_json FROM summaries WHERE video_id = ?",
+    "SELECT video_id, title, video_url, summarized_at, output_language, summaries_json, keywords_json, channel_name, channel_url, video_language, upload_date, upload_datetime, duration_seconds, transcript_language, transcript_type, transcript_is_auto_translated, summary_formats_json, transcript, reproducibility_json, knowledge_json FROM summaries WHERE video_id = ?",
   ).bind(videoId).first();
   if (!row) return jsonResponse({ ok: false, error: "not_found" }, 404, request, env);
+  const payload = parseJsonObject(row.knowledge_json);
+  let knowledge = null;
+  if (Array.isArray(payload?.entries)) {
+    // All active edges in either direction, including links added by later videos.
+    const result = await env.SUMMARY_DB.prepare(
+      `WITH entries AS (
+         SELECT s.video_id, s.title, json_extract(e.value,'$.id') AS id,
+                json_extract(e.value,'$.text') AS text
+         FROM summaries s, json_each(s.knowledge_json,'$.entries') e
+       )
+       SELECT DISTINCT json_extract(r.value,'$.source') AS source,
+              json_extract(r.value,'$.target') AS target,
+              json_extract(r.value,'$.relation') AS relation,
+              a.video_id AS source_video_id, a.title AS source_title, a.text AS source_text,
+              b.video_id AS target_video_id, b.title AS target_title, b.text AS target_text
+       FROM summaries s, json_each(s.knowledge_json,'$.relations') r
+       JOIN entries a ON a.id=json_extract(r.value,'$.source')
+       JOIN entries b ON b.id=json_extract(r.value,'$.target')
+       WHERE a.video_id=? OR b.video_id=?
+       ORDER BY source, target, relation LIMIT 1001`
+    ).bind(videoId,videoId).all();
+    const rows = result.results || [];
+    knowledge = {
+      entries:payload.entries,
+      topics:[...new Set(payload.entries.flatMap(e=>e.topics || []))].sort(),
+      relations:rows.slice(0,1000).map(r=>({
+        source:r.source,target:r.target,relation:r.relation,
+        source_entry:{id:r.source,video_id:r.source_video_id,title:r.source_title,text:r.source_text},
+        target_entry:{id:r.target,video_id:r.target_video_id,title:r.target_title,text:r.target_text},
+      })),
+      relations_truncated:rows.length>1000,
+    };
+  }
   return jsonResponse({
     ok: true,
     item: {
@@ -1157,6 +1190,7 @@ async function getLibraryVideo(request, env, videoId) {
       summary_formats: parseJsonArray(row.summary_formats_json),
       transcript: row.transcript || "",
       reproducibility: parseJsonObject(row.reproducibility_json),
+      knowledge,
     },
   }, 200, request, env);
 }
