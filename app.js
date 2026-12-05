@@ -840,9 +840,7 @@
   const confirmLibraryDelete = document.getElementById("confirm-library-delete");
   const libraryRows = document.getElementById("library-items");
   const librarySearch = document.getElementById("library-search");
-  const libraryKeywordFilter = document.getElementById("library-keyword-options");
-  const libraryKeywordToggle = document.getElementById("library-keyword-toggle");
-  const selectedLibraryKeywords = new Set();
+  const libraryKeywordFilter = document.getElementById("library-keyword-filter");
   const libraryDetail = document.getElementById("library-detail");
 
   function updateLibrarySelectionControls() {
@@ -855,17 +853,9 @@
   function displayDate(value) {
     if (!value) return "—";
     const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat(undefined, {year:"numeric",month:"short",day:"numeric",timeZone:"UTC"}).format(date);
-  }
-  function exactTime(value) { if (!value) return ""; const date = new Date(value); return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat(undefined, {dateStyle:"full",timeStyle:"long",timeZone:"UTC"}).format(date) + " (UTC)"; }
-  function languageName(value) {
-    if (!value) return "—";
-    try { return new Intl.DisplayNames([navigator.language || "en"], {type:"language"}).of(value.split("-")[0]) || value; } catch { return value; }
-  }
-  function dateCell(value) {
-    const cell = document.createElement("td");
-    if (!value) { cell.textContent = "—"; return cell; }
-    const date = document.createElement("time"); date.dateTime = value; date.textContent = displayDate(value); date.title = exactTime(value); cell.append(date); return cell;
+    return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat(undefined, {
+      year: "numeric", month: "short", day: "numeric", timeZone:"UTC", ...(value.includes("T") ? {hour:"2-digit",minute:"2-digit",timeZoneName:"short"} : {}),
+    }).format(date);
   }
   function displayDuration(seconds) {
     if (!Number.isFinite(seconds)) return "—";
@@ -880,9 +870,9 @@
   }
   function renderLibrary() {
     const query = librarySearch.value.trim().toLocaleLowerCase();
-    const keywords = [...selectedLibraryKeywords];
+    const keyword = libraryKeywordFilter.value;
     const visible = libraryItems.filter((item) => {
-      if (keywords.length && !keywords.every((keyword) => (item.keywords || []).includes(keyword))) return false;
+      if (keyword && !(item.keywords || []).some((value) => value === keyword)) return false;
       if (!query) return true;
       return [item.title,item.channel,item.video_language,item.transcript_language,...(item.keywords || [])]
         .some((value) => String(value || "").toLocaleLowerCase().includes(query));
@@ -899,11 +889,11 @@
       row.tabIndex = 0;
       row.setAttribute("aria-label", `Open ${item.title}`);
       row.addEventListener("click", (event) => {
-        if (event.target.closest("input,button,a")) return;
+        if (event.target.closest("input,button")) return;
         openLibraryDetail(item.video_id);
       });
       row.addEventListener("keydown", (event) => {
-        if ((event.key === "Enter" || event.key === " ") && !event.target.closest("input,button,a")) {
+        if ((event.key === "Enter" || event.key === " ") && !event.target.closest("input,button")) {
           event.preventDefault(); openLibraryDetail(item.video_id);
         }
       });
@@ -916,37 +906,12 @@
         updateLibrarySelectionControls();
       });
       selectCell.append(check); row.append(selectCell);
-      const thumbCell = document.createElement("td");
-      const videoLink = document.createElement("a"); videoLink.href = item.url || `https://www.youtube.com/watch?v=${encodeURIComponent(item.video_id)}`; videoLink.target = "_blank"; videoLink.rel = "noopener noreferrer"; videoLink.setAttribute("aria-label", `Watch ${item.title} on YouTube`);
-      const thumb = document.createElement("img"); thumb.className = "library-thumbnail"; thumb.loading = "lazy"; thumb.width = 120; thumb.height = 68; thumb.referrerPolicy = "no-referrer"; thumb.alt = "";
-      const thumbnailId = encodeURIComponent(item.video_id);
-      thumb.dataset.thumbnailSources = JSON.stringify([
-        `${bridgeOrigin}/api/library/thumbnail/${thumbnailId}`,
-        `https://img.youtube.com/vi/${thumbnailId}/mqdefault.jpg`,
-        `https://img.youtube.com/vi/${thumbnailId}/hqdefault.jpg`,
-        `https://i.ytimg.com/vi/${thumbnailId}/hqdefault.jpg`,
-        `https://img.youtube.com/vi/${thumbnailId}/default.jpg`,
-      ]);
-      thumb.dataset.thumbnailAttempt = "0";
-      thumb.src = JSON.parse(thumb.dataset.thumbnailSources)[0];
-      thumb.addEventListener("error", () => {
-        const sources = JSON.parse(thumb.dataset.thumbnailSources);
-        const next = Number(thumb.dataset.thumbnailAttempt) + 1;
-        if (next < sources.length) { thumb.dataset.thumbnailAttempt = String(next); thumb.src = sources[next]; return; }
-        thumb.classList.add("library-thumbnail-unavailable");
-        thumb.src = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 240 136'%3E%3Crect width='240' height='136' rx='12' fill='%23242d34'/%3E%3Ccircle cx='120' cy='68' r='25' fill='%233b4852'/%3E%3Cpath d='M114 54v28l23-14z' fill='%23cbd5dc'/%3E%3C/svg%3E";
-        thumb.title = "YouTube did not provide a thumbnail for this video";
-      });
-      videoLink.append(thumb); thumbCell.append(videoLink); row.append(thumbCell);
       const titleCell = document.createElement("td");
-      const open = document.createElement("a"); open.className = "library-title-button"; open.textContent = item.title; open.href = item.url || `https://www.youtube.com/watch?v=${encodeURIComponent(item.video_id)}`; open.target = "_blank"; open.rel = "noopener noreferrer"; open.setAttribute("aria-label", `Watch ${item.title} on YouTube`); titleCell.append(open); row.append(titleCell);
-      const channelCell = document.createElement("td");
-      if (item.channel) { const channel = document.createElement("a"); channel.textContent = item.channel; channel.href = safeChannelUrl(item.channel_url) || `https://www.youtube.com/results?search_query=${encodeURIComponent(item.channel)}`; channel.target = "_blank"; channel.rel = "noopener noreferrer"; channelCell.append(channel); } else channelCell.textContent = "—";
-      row.append(channelCell);
-      const langCell = document.createElement("td"); langCell.textContent = languageName(item.video_language); row.append(langCell);
-      row.append(dateCell(item.upload_datetime || item.upload_date));
-      const durationCell = document.createElement("td"); durationCell.textContent = displayDuration(item.duration_seconds); row.append(durationCell);
-      row.append(dateCell(item.summarized_at));
+      const open = document.createElement("button"); open.type = "button"; open.className = "library-title-button"; open.textContent = item.title;
+      open.addEventListener("click", () => openLibraryDetail(item.video_id)); titleCell.append(open); row.append(titleCell);
+      for (const value of [item.channel || "—",item.video_language || "—",displayDate(item.upload_datetime || item.upload_date),displayDuration(item.duration_seconds),displayDate(item.summarized_at)]) {
+        const cell = document.createElement("td"); cell.textContent = value; row.append(cell);
+      }
       const keywordsCell = document.createElement("td");
       for (const value of item.keywords || []) { const chip = document.createElement("span"); chip.className = "library-keyword-chip"; chip.textContent = value; keywordsCell.append(chip); }
       if (!(item.keywords || []).length) keywordsCell.textContent = "—";
@@ -965,18 +930,8 @@
     const response = await backendFetch(`${bridgeOrigin}/api/library/keywords`, {headers:{Authorization:`Bearer ${sessionToken}`},cache:"no-store"});
     const result = await response.json();
     if (!response.ok || !result.ok) throw new Error(result.error || "library_keywords_unavailable");
-    libraryKeywordFilter.replaceChildren();
-    const filterHead = document.createElement("div"); filterHead.className = "library-keyword-options-head";
-    const selectedCount = document.createElement("span"); selectedCount.textContent = "Videos must match every selected keyword";
-    const clear = document.createElement("button"); clear.type = "button"; clear.className = "library-keyword-clear"; clear.textContent = "Clear"; clear.disabled = selectedLibraryKeywords.size === 0;
-    clear.addEventListener("click", () => { selectedLibraryKeywords.clear(); libraryKeywordFilter.querySelectorAll('input[type="checkbox"]').forEach((input) => { input.checked = false; }); libraryKeywordToggle.textContent = "All keywords"; clear.disabled = true; renderLibrary(); });
-    filterHead.append(selectedCount, clear); libraryKeywordFilter.append(filterHead);
-    for (const keyword of result.keywords || []) {
-      const label = document.createElement("label"); const check = document.createElement("input"); check.type = "checkbox"; check.value = keyword; check.checked = selectedLibraryKeywords.has(keyword);
-      check.addEventListener("change", () => { if (check.checked) selectedLibraryKeywords.add(keyword); else selectedLibraryKeywords.delete(keyword); libraryKeywordToggle.textContent = selectedLibraryKeywords.size ? `${selectedLibraryKeywords.size} selected` : "All keywords"; clear.disabled = selectedLibraryKeywords.size === 0; renderLibrary(); });
-      label.append(check, document.createTextNode(keyword)); libraryKeywordFilter.append(label);
-    }
-    libraryKeywordToggle.textContent = selectedLibraryKeywords.size ? `${selectedLibraryKeywords.size} selected` : "All keywords";
+    libraryKeywordFilter.replaceChildren(new Option("All keywords", ""));
+    for (const keyword of result.keywords || []) libraryKeywordFilter.add(new Option(keyword, keyword));
   }
   async function openLibraryDetail(videoId) {
     const title = document.getElementById("library-detail-title");
@@ -984,7 +939,6 @@
     document.getElementById("library-transcript").textContent = "";
     document.getElementById("library-metadata").replaceChildren();
     document.getElementById("library-summaries").replaceChildren();
-    document.getElementById("library-reproducibility").replaceChildren();
     document.getElementById("library-detail-keywords").replaceChildren();
     libraryDetail.showModal();
     try {
@@ -998,20 +952,13 @@
       transcript.textContent = item.transcript || "A transcript was not archived for this older video.";
       document.getElementById("library-transcript-language").textContent = item.transcript_language ? `Transcript language: ${item.transcript_language}${item.transcript_is_auto_translated ? " · auto-translated" : ""}` : "";
       const metadata = [
-        ["Channel",item.channel], ["Video language",languageName(item.video_language)], ["Uploaded",displayDate(item.upload_datetime || item.upload_date)],
+        ["Channel",item.channel], ["Video language",item.video_language], ["Uploaded",displayDate(item.upload_datetime || item.upload_date)],
         ["Duration",displayDuration(item.duration_seconds)], ["Transcript language",item.transcript_language],
         ["Caption source",item.transcript_type ? `${item.transcript_type}${item.transcript_is_auto_translated ? " · auto-translated" : ""}` : ""],
         ["Output language",item.output_language], ["Summary formats",(item.summary_formats || Object.keys(item.summaries || {})).join(", ")], ["Summarized",displayDate(item.summarized_at)],
       ];
       const list = document.getElementById("library-metadata");
-      for (const [label,value] of metadata) if (value) {
-        const term = document.createElement("dt"); term.textContent = label;
-        const detail = document.createElement("dd");
-        if (label === "Channel" && item.channel_url) { const link = document.createElement("a"); link.href = safeChannelUrl(item.channel_url) || `https://www.youtube.com/results?search_query=${encodeURIComponent(value)}`; link.textContent = value; link.target = "_blank"; link.rel = "noopener noreferrer"; detail.append(link); }
-        else if (label === "Channel") { const link = document.createElement("a"); link.href = `https://www.youtube.com/results?search_query=${encodeURIComponent(value)}`; link.textContent = value; link.target = "_blank"; link.rel = "noopener noreferrer"; detail.append(link); }
-        else detail.textContent = value;
-        list.append(term,detail);
-      }
+      for (const [label,value] of metadata) if (value) { const term = document.createElement("dt"); term.textContent = label; const detail = document.createElement("dd"); detail.textContent = value; list.append(term,detail); }
       const tags = document.getElementById("library-detail-keywords");
       for (const value of item.keywords || []) { const chip = document.createElement("span"); chip.className = "library-keyword-chip"; chip.textContent = value; tags.append(chip); }
       const summaries = document.getElementById("library-summaries");
@@ -1021,50 +968,14 @@
         const content = document.createElement("p"); content.className = "library-summary-text"; content.textContent = text;
         section.append(heading,content); summaries.append(section);
       }
-      renderReproducibility(item.reproducibility || {});
     } catch {
       title.textContent = "Could not load this video";
       document.getElementById("library-transcript").textContent = "Reopen the Learning bank and try again.";
     }
   }
-  function safeChannelUrl(value) {
-    if (!value) return null;
-    try { const url = new URL(value); return url.protocol === "https:" && ["youtube.com","www.youtube.com"].includes(url.hostname) && /^\/(?:@[^/]+|channel\/UC[A-Za-z0-9_-]+|user\/[^/]+|c\/[^/]+)/.test(url.pathname) ? url.href : null; }
-    catch { return null; }
-  }
-  function renderReproducibility(trace) {
-    const root = document.getElementById("library-reproducibility");
-    const rows = [];
-    const flatten = (value, prefix = "") => {
-      if (value == null || value === "") return;
-      if (Array.isArray(value)) { value.forEach((entry,index) => flatten(entry, `${prefix} ${index + 1}`)); return; }
-      if (typeof value === "object") { for (const [key,entry] of Object.entries(value)) flatten(entry, prefix ? `${prefix} · ${key.replaceAll("_"," ")}` : key.replaceAll("_"," ")); return; }
-      rows.push([prefix, String(value)]);
-    };
-    flatten(trace);
-    const list = document.createElement("dl"); list.className = "library-metadata library-trace-list";
-    for (const [label,value] of rows) {
-      const term = document.createElement("dt"); term.textContent = label;
-      const detail = document.createElement("dd");
-      const urls = value.match(/https?:\/\/[^\s,]+/g);
-      if (urls?.length === 1 && urls[0] === value) { const link = document.createElement("a"); link.href = value; link.textContent = value; link.target = "_blank"; link.rel = "noopener noreferrer"; detail.append(link); }
-      else detail.textContent = value;
-      list.append(term,detail);
-    }
-    if (!rows.length) { const empty = document.createElement("p"); empty.textContent = "This older archive does not contain a run trace. New archives record request inputs, source revision, deployments, STT/TTS execution details, Kaggle links, and cost comparison assumptions."; root.append(empty); return; }
-    root.append(list);
-  }
   document.getElementById("close-library-detail").addEventListener("click", () => libraryDetail.close());
   librarySearch.addEventListener("input", renderLibrary);
-  libraryKeywordToggle.addEventListener("click", () => { const opened = libraryKeywordToggle.getAttribute("aria-expanded") === "true"; libraryKeywordToggle.setAttribute("aria-expanded", String(!opened)); libraryKeywordFilter.hidden = opened; });
-  document.addEventListener("click", (event) => { if (!event.target.closest(".library-keyword-control")) { libraryKeywordToggle.setAttribute("aria-expanded","false"); libraryKeywordFilter.hidden = true; } });
-  for (const [tabId,panelId] of [["library-notes-tab","library-notes-panel"],["library-trace-tab","library-trace-panel"]]) {
-    document.getElementById(tabId).addEventListener("click", () => {
-      for (const [otherTab,otherPanel] of [["library-notes-tab","library-notes-panel"],["library-trace-tab","library-trace-panel"]]) {
-        const selected = otherTab === tabId; document.getElementById(otherTab).setAttribute("aria-selected",String(selected)); document.getElementById(otherTab).tabIndex = selected ? 0 : -1; document.getElementById(otherPanel).hidden = !selected;
-      }
-    });
-  }
+  libraryKeywordFilter.addEventListener("change", renderLibrary);
   for (const button of document.querySelectorAll("[data-library-sort]")) {
     const header = button.closest("th"); header.dataset.sortField = button.dataset.librarySort;
     button.addEventListener("click", () => {
@@ -1181,8 +1092,6 @@
     } catch (error) {
       const message = error.message === "unauthorized"
         ? "Your sign-in expired. Sign in again before deleting."
-        : error.message === "delete_workflow_unavailable"
-          ? "The permanent deletion workflow is not available on the repository’s default branch yet. No entry was removed."
         : error.message === "delete_workflow_timeout"
           ? "Deletion is still running. Check private Actions before retrying."
           : `Deletion failed (${error.message || "unknown_error"}). No entry was removed from the Learning bank.`;
