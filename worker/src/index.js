@@ -136,7 +136,7 @@ export async function handleRequest(request, env, ctx) {
     return preflight(request, env);
   }
 
-  if ((url.pathname === "/api/prompts" || url.pathname === "/api/status" || url.pathname.startsWith("/api/status/") || url.pathname === "/api/library" || url.pathname === "/api/library/keywords" || url.pathname.startsWith("/api/library/video/")) && request.method === "OPTIONS") {
+  if ((url.pathname === "/api/prompts" || url.pathname === "/api/status" || url.pathname.startsWith("/api/status/") || url.pathname === "/api/library" || url.pathname === "/api/library/keywords" || url.pathname === "/api/library/knowledge" || url.pathname.startsWith("/api/library/video/")) && request.method === "OPTIONS") {
     return preflight(request, env);
   }
 
@@ -156,6 +156,10 @@ export async function handleRequest(request, env, ctx) {
 
   if (url.pathname === "/api/library" && request.method === "GET") {
     return getLibrary(request, env, ctx);
+  }
+
+  if (url.pathname === "/api/library/knowledge" && request.method === "GET") {
+    return getLibraryKnowledge(request, env);
   }
 
   if (url.pathname === "/api/library/keywords" && request.method === "GET") {
@@ -849,9 +853,10 @@ async function markLibraryArchivesSynced(env) {
 }
 
 async function importMissingLibraryArchives(request, env) {
-  const known = await env.SUMMARY_DB.prepare("SELECT video_id FROM summaries").all();
+  const known = await env.SUMMARY_DB.prepare("SELECT video_id, archive_sha FROM summaries").all();
   const knownRecords = known.results || [];
   const knownIds = new Set(knownRecords.map((row) => row.video_id));
+  const knownShas = new Map(knownRecords.map((row) => [row.video_id, row.archive_sha]));
   const token = await createInstallationToken(env, { contents: "read" });
   const repo = `${env.REPOSITORY_OWNER}/${env.REPOSITORY_NAME}`;
   const listingUrl = new URL(`${GITHUB_API}/repos/${repo}/contents/learning-bank`);
@@ -865,7 +870,7 @@ async function importMissingLibraryArchives(request, env) {
   }
   if (!listingResponse.ok) throw new Error("archive_listing_unavailable");
   const files = await listingResponse.json().catch(() => null);
-  if (!Array.isArray(files)) throw new Error("archive_listing_invalid");
+  if (!Array.isArray(files) || files.length >= 1000) throw new Error("archive_listing_invalid_or_truncated");
   const archiveFiles = files
     .filter((file) => file?.type === "file" && /^([A-Za-z0-9_-]{11})\.json\.gz$/.test(file.name || ""));
   const archivedIds = new Set(archiveFiles.map((file) => file.name.slice(0,-8)));
@@ -874,7 +879,7 @@ async function importMissingLibraryArchives(request, env) {
     await removeLibraryRows(env,staleIds.slice(index,index + 20));
   }
   const missing = archiveFiles
-    .filter((file) => !knownIds.has(file.name.slice(0, -8)));
+    .filter((file) => !knownIds.has(file.name.slice(0, -8)) || (file.sha && knownShas.get(file.name.slice(0, -8)) !== file.sha));
   const batch = missing.slice(0, 20);
   for (const file of batch) {
     const videoId = file.name.slice(0, -8);
@@ -888,7 +893,7 @@ async function importMissingLibraryArchives(request, env) {
     if (compressed.byteLength > MAX_LIBRARY_RECORD_BYTES) throw new Error("archive_too_large");
     const decompressed = new Response(new Blob([compressed]).stream().pipeThrough(new DecompressionStream("gzip")));
     const record = JSON.parse(await decompressed.text());
-    if (record.video_id !== videoId) throw new Error("archive_record_mismatch");
+    if (record.video_id !== videoId || (file.sha && content.sha && file.sha !== content.sha)) throw new Error("archive_record_mismatch");
     const saved = await persistLibraryRecord({
       video_id: videoId,
       title: record.title,
@@ -909,10 +914,89 @@ async function importMissingLibraryArchives(request, env) {
       transcript: typeof record.transcript === "string" ? record.transcript : "",
       reproducibility: record.reproducibility && typeof record.reproducibility === "object" ? record.reproducibility : {},
       summarized_at: record.summarized_at || null,
+      knowledge: record.knowledge,
+      archive_sha: file.sha || null,
     }, request, env);
     if (!saved.ok) throw new Error("archive_record_invalid");
   }
   return missing.length > batch.length;
+}
+
+const KNOWLEDGE_RELATIONS = new Set(["DUPLICATE", "REFINEMENT", "CONTRADICTION", "EVOLUTION", "RELATED"]);
+const KNOWLEDGE_ID = /^[a-f0-9]{64}$/;
+
+function validateKnowledge(payload, videoId, summaries) {
+  if (payload == null) return null;
+  if (payload.schema_version !== 1 || !KNOWLEDGE_ID.test(payload.fingerprint || "") ||
+      !Array.isArray(payload.entries) || payload.entries.length > 100 ||
+      !Array.isArray(payload.relations) || payload.relations.length > 800 ||
+      JSON.stringify(payload).length > 500000) throw new Error("invalid_knowledge");
+  const ids = new Set();
+  for (const e of payload.entries) {
+    if (!e || !KNOWLEDGE_ID.test(e.id || "") || ids.has(e.id) || e.video_id !== videoId ||
+        !["claim", "event", "insight"].includes(e.kind) || !KNOWLEDGE_ID.test(e.source_hash || "") ||
+        typeof e.text !== "string" || !e.text.trim() || e.text.length > 2000 ||
+        typeof e.evidence !== "string" || !e.evidence.trim() ||
+        typeof summaries[e.summary_format] !== "string" || !summaries[e.summary_format].includes(e.evidence) ||
+        !Array.isArray(e.topics) || e.topics.length < 1 || e.topics.length > 10 ||
+        e.topics.some(t => typeof t !== "string" || !t.trim() || t.length > 100)) throw new Error("invalid_entry");
+    ids.add(e.id);
+  }
+  for (const r of payload.relations) {
+    if (!r || !ids.has(r.source) || !KNOWLEDGE_ID.test(r.target || "") || r.source === r.target ||
+        !KNOWLEDGE_RELATIONS.has(r.relation)) throw new Error("invalid_relation");
+  }
+  return payload;
+}
+
+async function getLibraryKnowledge(request, env) {
+  if (!isAllowedPagesOrigin(request, env) || !(await hasOwnerSession(request, env))) {
+    return jsonResponse({ ok: false, error: "unauthorized" }, 401, request, env);
+  }
+  if (!env.SUMMARY_DB) return jsonResponse({ ok: false, error: "library_unavailable" }, 503, request, env);
+  const url = new URL(request.url);
+  const topic = url.searchParams.get("topic") || "";
+  const offset = Number(url.searchParams.get("offset") || "0");
+  const limit = Number(url.searchParams.get("limit") || "50");
+  if (topic.length > 100 || !Number.isSafeInteger(offset) || offset < 0 || offset > 100000 ||
+      !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+    return jsonResponse({ ok: false, error: "invalid_request" }, 400, request, env);
+  }
+  // Refresh from authoritative archives before retrieval, including changed SHAs.
+  try {
+    if (url.searchParams.get("refresh") === "1" || await shouldSyncLibraryArchives(env)) {
+      while (await importMissingLibraryArchives(request, env)) {}
+      await markLibraryArchivesSynced(env);
+    }
+    const rows = await env.SUMMARY_DB.prepare(
+      `SELECT s.video_id, s.title, s.video_url, e.value AS entry_json
+       FROM summaries s, json_each(s.knowledge_json, '$.entries') e
+       WHERE (? = '' OR EXISTS (SELECT 1 FROM json_each(e.value, '$.topics') t WHERE instr(lower(t.value), lower(?)) > 0))
+       ORDER BY s.video_id, json_extract(e.value, '$.id') LIMIT ? OFFSET ?`
+    ).bind(topic, topic, limit + 1, offset).all();
+    const items = (rows.results || []).slice(0, limit).map(row => ({
+      ...JSON.parse(row.entry_json), title: row.title, url: row.video_url,
+    }));
+    // Filter both endpoints against currently indexed sources; deleted/replaced
+    // archives cannot leave visible dangling edges.
+    const ids = items.map(e => e.id);
+    let relations = [];
+    if (ids.length) {
+      const result = await env.SUMMARY_DB.prepare(
+        `WITH entries AS (SELECT json_extract(e.value,'$.id') AS id FROM summaries s, json_each(s.knowledge_json,'$.entries') e)
+         SELECT DISTINCT r.value AS relation_json FROM summaries s, json_each(s.knowledge_json,'$.relations') r
+         JOIN entries a ON a.id=json_extract(r.value,'$.source')
+         JOIN entries b ON b.id=json_extract(r.value,'$.target')
+         WHERE json_extract(r.value,'$.source') IN (SELECT value FROM json_each(?))
+            OR json_extract(r.value,'$.target') IN (SELECT value FROM json_each(?))
+         LIMIT 1000`
+      ).bind(JSON.stringify(ids), JSON.stringify(ids)).all();
+      relations = (result.results || []).map(row => JSON.parse(row.relation_json));
+    }
+    return jsonResponse({ ok: true, items, relations, next_offset: (rows.results || []).length > limit ? offset + limit : null }, 200, request, env);
+  } catch {
+    return jsonResponse({ ok: false, error: "knowledge_index_unavailable" }, 503, request, env);
+  }
 }
 
 async function getLibraryKeywords(request, env) {
@@ -980,7 +1064,7 @@ async function saveLibraryRecord(request, env) {
       !(await verifyArchiveWriteToken(bearer[1], body.request_id, body.video_id, env))) {
     return jsonResponse({ ok: false, error: "unauthorized" }, 401, request, env);
   }
-  return persistLibraryRecord(body, request, env);
+  return persistLibraryRecord({ ...body, knowledge: undefined, archive_sha: null }, request, env);
 }
 
 async function syncLibraryRecord(request, env) {
@@ -1062,6 +1146,8 @@ async function syncLibraryRecord(request, env) {
       transcript: typeof record.transcript === "string" ? record.transcript : "",
       summarized_at: record.summarized_at || null,
       reproducibility: record.reproducibility && typeof record.reproducibility === "object" ? record.reproducibility : {},
+      knowledge: record.knowledge,
+      archive_sha: content.sha || null,
     }, request, env);
     if (!saved.ok) {
       await writeLibrarySyncStatus(run, body.request_id, "library_sync_failed", appToken, env).catch(() => {});
@@ -1132,6 +1218,10 @@ async function persistLibraryRecord(body, request, env) {
   if (!reproducibility || typeof reproducibility !== "object" || Array.isArray(reproducibility) || JSON.stringify(reproducibility).length > 100_000) {
     return jsonResponse({ ok: false, error: "invalid_record" }, 400, request, env);
   }
+  let knowledge;
+  try { knowledge = validateKnowledge(body.knowledge, videoId, body.summaries); }
+  catch { return jsonResponse({ ok: false, error: "invalid_knowledge" }, 400, request, env); }
+  const archiveSha = /^[a-f0-9]{40}$/.test(body.archive_sha || "") ? body.archive_sha : null;
   const keywordRecords = normalizeKeywords(body.keywords);
   const keywords = keywordRecords.map((item) => item.keyword);
   const summarizedAt = typeof body.summarized_at === "string" && Number.isFinite(Date.parse(body.summarized_at))
@@ -1139,11 +1229,11 @@ async function persistLibraryRecord(body, request, env) {
   const now = new Date().toISOString();
   const statements = [
     env.SUMMARY_DB.prepare(
-      "INSERT INTO summaries (video_id, title, video_url, summarized_at, output_language, summaries_json, keywords_json, updated_at, channel_name, video_language, upload_date, upload_datetime, duration_seconds, transcript_language, transcript_type, transcript_is_auto_translated, summary_formats_json, transcript, channel_url, reproducibility_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(video_id) DO UPDATE SET title=excluded.title, video_url=excluded.video_url, summarized_at=excluded.summarized_at, output_language=excluded.output_language, summaries_json=excluded.summaries_json, keywords_json=excluded.keywords_json, updated_at=excluded.updated_at, channel_name=excluded.channel_name, video_language=excluded.video_language, upload_date=excluded.upload_date, upload_datetime=excluded.upload_datetime, duration_seconds=excluded.duration_seconds, transcript_language=excluded.transcript_language, transcript_type=excluded.transcript_type, transcript_is_auto_translated=excluded.transcript_is_auto_translated, summary_formats_json=excluded.summary_formats_json, transcript=excluded.transcript, channel_url=excluded.channel_url, reproducibility_json=excluded.reproducibility_json",
+      "INSERT INTO summaries (video_id, title, video_url, summarized_at, output_language, summaries_json, keywords_json, updated_at, channel_name, video_language, upload_date, upload_datetime, duration_seconds, transcript_language, transcript_type, transcript_is_auto_translated, summary_formats_json, transcript, channel_url, reproducibility_json, archive_sha, knowledge_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(video_id) DO UPDATE SET title=excluded.title, video_url=excluded.video_url, summarized_at=excluded.summarized_at, output_language=excluded.output_language, summaries_json=excluded.summaries_json, keywords_json=excluded.keywords_json, updated_at=excluded.updated_at, channel_name=excluded.channel_name, video_language=excluded.video_language, upload_date=excluded.upload_date, upload_datetime=excluded.upload_datetime, duration_seconds=excluded.duration_seconds, transcript_language=excluded.transcript_language, transcript_type=excluded.transcript_type, transcript_is_auto_translated=excluded.transcript_is_auto_translated, summary_formats_json=excluded.summary_formats_json, transcript=excluded.transcript, channel_url=excluded.channel_url, reproducibility_json=excluded.reproducibility_json, archive_sha=excluded.archive_sha, knowledge_json=excluded.knowledge_json",
     ).bind(videoId, body.title.trim(), canonicalUrl, summarizedAt, body.output_language, JSON.stringify(body.summaries), JSON.stringify(keywords), now,
       body.channel || null, body.video_language || null, body.upload_date || null, body.upload_datetime || null,
       body.duration_seconds ?? null, body.transcript_language || null, body.transcript_type || null,
-      body.transcript_is_auto_translated ? 1 : 0, JSON.stringify(summaryFormats), body.transcript || "", body.channel_url || null, JSON.stringify(reproducibility)),
+      body.transcript_is_auto_translated ? 1 : 0, JSON.stringify(summaryFormats), body.transcript || "", body.channel_url || null, JSON.stringify(reproducibility), archiveSha, JSON.stringify(knowledge)),
     ...keywordRecords.map(({ keyword, normalized }) => env.SUMMARY_DB.prepare(
       "INSERT OR IGNORE INTO library_keywords (normalized, keyword) VALUES (?, ?)",
     ).bind(normalized, keyword)),

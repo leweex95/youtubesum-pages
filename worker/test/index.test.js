@@ -32,8 +32,8 @@ function memoryLibraryDb() {
         sql,
         bind(...bound) { values = bound; this.values = values; return this; },
         async all() {
-          if (sql === "SELECT video_id FROM summaries") {
-            return { results: [...videos.keys()].map((video_id) => ({ video_id })) };
+          if (sql === "SELECT video_id, archive_sha FROM summaries") {
+            return { results: [...videos.entries()].map(([video_id, row]) => ({ video_id, archive_sha: row.archive_sha })) };
           }
           if (sql.startsWith("SELECT keywords_json FROM summaries WHERE video_id NOT IN")) {
             const excluded = new Set(values);
@@ -41,6 +41,17 @@ function memoryLibraryDb() {
           }
           if (sql.includes("FROM library_keywords")) {
             return { results: [...keywords.values()].sort((a, b) => a.normalized.localeCompare(b.normalized)) };
+          }
+          if (sql.includes("AS entry_json")) {
+            const [topic, , limit, offset] = values;
+            const entries = [...videos.values()].flatMap(row => (JSON.parse(row.knowledge_json || "null")?.entries || []).filter(e => !topic || e.topics.some(t => t.toLowerCase().includes(topic.toLowerCase()))).map(e => ({title: row.title, video_url: row.video_url, entry_json: JSON.stringify(e)})));
+            return {results: entries.slice(offset, offset + limit)};
+          }
+          if (sql.includes("AS relation_json")) {
+            const payloads = [...videos.values()].map(row => JSON.parse(row.knowledge_json || "null"));
+            const all = new Set(payloads.flatMap(p => (p?.entries || []).map(e => e.id)));
+            const ids = new Set(JSON.parse(values[0]));
+            return {results: payloads.flatMap(p => p?.relations || []).filter(r => all.has(r.source) && all.has(r.target) && (ids.has(r.source) || ids.has(r.target))).map(r => ({relation_json: JSON.stringify(r)}))};
           }
           if (sql.includes("FROM summaries")) {
             const [limit, offset] = values;
@@ -78,7 +89,7 @@ function memoryLibraryDb() {
             channel_name: values[8], video_language: values[9], upload_date: values[10], upload_datetime: values[11],
             duration_seconds: values[12], transcript_language: values[13], transcript_type: values[14],
             transcript_is_auto_translated: values[15], summary_formats_json: values[16], transcript: values[17],
-            channel_url: values[18], reproducibility_json: values[19],
+            channel_url: values[18], reproducibility_json: values[19], archive_sha: values[20], knowledge_json: values[21],
           });
         } else if (statement.sql.startsWith("INSERT OR IGNORE INTO library_keywords")) {
           if (!keywords.has(values[0])) keywords.set(values[0], { normalized: values[0], keyword: values[1] });
@@ -917,7 +928,9 @@ test("Learning bank imports legacy private GitHub archives before listing D1", a
     reproducibility: { request: { stt_engine: "kaggle-small" }, kaggle: { run_url: "https://www.kaggle.com/code/demo/run/123" }, cost: { kaggle_usd: 0 } },
     audio_opus: { concise: "YXVkaW8=" },
   };
-  const compressed = gzipSync(JSON.stringify(archive)).toString("base64");
+  archive.knowledge = {schema_version: 1, fingerprint: "a".repeat(64), entries: [{id:"b".repeat(64), video_id:archive.video_id, summary_format:"concise", source_hash:"c".repeat(64), kind:"claim", text:"Archived summary.", topics:["history"], evidence:"Archived summary."}], relations:[]};
+  let archiveSha = "a".repeat(40);
+  let compressed = gzipSync(JSON.stringify(archive)).toString("base64");
   const originalFetch = globalThis.fetch;
   const calls = [];
   globalThis.fetch = async (input, init = {}) => {
@@ -928,7 +941,7 @@ test("Learning bank imports legacy private GitHub archives before listing D1", a
       return Response.json({ token: "temporary-installation-token" }, { status: 201 });
     }
     if (url.includes("/contents/learning-bank?ref=main")) return Response.json([
-      { type: "file", name: "H-XChPzuhX4.json.gz" },
+      { type: "file", name: "H-XChPzuhX4.json.gz", sha: archiveSha },
       { type: "file", name: "README.md" },
       { type: "dir", name: "nested.json.gz" },
     ]);
@@ -961,6 +974,22 @@ test("Learning bank imports legacy private GitHub archives before listing D1", a
     assert.deepEqual(detail.item.summaries, { concise: "Archived summary." });
     assert.deepEqual(detail.item.reproducibility, archive.reproducibility);
     assert.ok(calls.some(({ url }) => url.includes("/contents/learning-bank/H-XChPzuhX4.json.gz?ref=main")));
+
+    const knowledgeUrl = "https://bridge.workers.dev/api/library/knowledge?topic=history";
+    const auth = {Origin:env.PAGES_ORIGIN, Authorization:`Bearer ${session.token}`};
+    const before = await handleRequest(new Request(knowledgeUrl, {headers:auth}), env);
+    assert.equal(before.status, 200);
+    assert.equal((await before.json()).items.length, 1);
+    const denied = await handleRequest(new Request(knowledgeUrl, {headers:{Origin:env.PAGES_ORIGIN}}), env);
+    assert.equal(denied.status, 401);
+    archiveSha = "d".repeat(40);
+    archive.knowledge.entries[0].topics = ["science"];
+    compressed = gzipSync(JSON.stringify(archive)).toString("base64");
+    const updated = await handleRequest(new Request(knowledgeUrl + "&refresh=1", {headers:auth}), env);
+    assert.equal(updated.status, 200);
+    assert.equal((await updated.json()).items.length, 0);
+    const science = await handleRequest(new Request(knowledgeUrl.replace("history", "science"), {headers:auth}), env);
+    assert.equal((await science.json()).items.length, 1);
 
     const listingCallsBeforeCacheHit = calls.filter(({url}) => url.includes("/contents/learning-bank?ref=main")).length;
     const cachedResponse = await handleRequest(new Request("https://bridge.workers.dev/api/library", {
