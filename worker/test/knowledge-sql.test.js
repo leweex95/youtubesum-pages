@@ -18,7 +18,7 @@ test("D1 migration and real SQLite queries preserve source identity and exclude 
     assert.equal(files.at(-1), "0006_knowledge_index.sql");
     db.exec(readFileSync(new URL(files.at(-1),directory),"utf8"));
     assert.equal(db.prepare("SELECT knowledge_json FROM summaries").get().knowledge_json,null);
-    const a = {id:"a".repeat(64),video_id:"AAAAAAAAAAA",topics:["Science"]};
+    const a = {id:"a".repeat(64),video_id:"AAAAAAAAAAA",topics:["Science","Research"]};
     const b = {id:"b".repeat(64),video_id:"BBBBBBBBBBB",topics:["Science"]};
     const relation = {source:b.id,target:a.id,relation:"DUPLICATE"};
     const knowledge = (entries,relations) => JSON.stringify({entries,relations});
@@ -49,6 +49,16 @@ test("D1 migration and real SQLite queries preserve source identity and exclude 
       assert.equal(response.status,200);
       return response.json();
     };
+    const topicsResponse = await handleRequest(new Request("https://bridge.workers.dev/api/library/knowledge?view=topics",{headers}),env);
+    assert.equal(topicsResponse.status,200);
+    const overview = await topicsResponse.json();
+    assert.deepEqual(overview.topics.map(t=>[t.label,t.entry_count,t.video_count]),[["Science",2,2],["Research",1,1]]);
+    assert.deepEqual(overview.edges.map(e=>[e.source,e.target,e.weight]),[["Research","Science",1]]);
+    assert.equal(overview.coverage.total,2);
+    assert.equal(overview.coverage.indexed,2);
+    assert.equal((await get("&exact=1")).items.length,0);
+    const exactResponse = await handleRequest(new Request("https://bridge.workers.dev/api/library/knowledge?topic=Science&exact=1",{headers}),env);
+    assert.equal((await exactResponse.json()).items.length,2);
     const first = await get("&limit=1");
     assert.equal(first.items.length,1);
     assert.equal(first.next_offset,1);

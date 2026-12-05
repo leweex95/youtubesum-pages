@@ -968,10 +968,36 @@ async function getLibraryKnowledge(request, env) {
       while (await importMissingLibraryArchives(request, env)) {}
       await markLibraryArchivesSynced(env);
     }
+    if (url.searchParams.get("view") === "topics") {
+      const topicsSql = `WITH topic_rows AS (
+        SELECT DISTINCT s.video_id, json_extract(e.value, '$.id') AS entry_id, t.value AS label
+        FROM summaries s, json_each(s.knowledge_json, '$.entries') e, json_each(e.value, '$.topics') t
+      )`;
+      const result = await env.SUMMARY_DB.prepare(
+        topicsSql + ` SELECT label, COUNT(*) AS entry_count, COUNT(DISTINCT video_id) AS video_count
+         FROM topic_rows WHERE (? = '' OR instr(lower(label), lower(?)) > 0)
+         GROUP BY label ORDER BY entry_count DESC, label LIMIT ? OFFSET ?`
+      ).bind(topic, topic, limit + 1, offset).all();
+      const topics = (result.results || []).slice(0, limit);
+      const labels = JSON.stringify(topics.map(t => t.label));
+      const edges = topics.length > 1 ? await env.SUMMARY_DB.prepare(
+        topicsSql + ` SELECT a.label AS source, b.label AS target, COUNT(*) AS weight
+         FROM topic_rows a JOIN topic_rows b ON a.entry_id = b.entry_id AND a.label < b.label
+         WHERE a.label IN (SELECT value FROM json_each(?)) AND b.label IN (SELECT value FROM json_each(?))
+         GROUP BY a.label, b.label ORDER BY weight DESC, source, target LIMIT 150`
+      ).bind(labels, labels).all() : {results:[]};
+      const coverage = await env.SUMMARY_DB.prepare(
+        "SELECT COUNT(*) AS total, COUNT(CASE WHEN json_type(knowledge_json, '$.entries') = 'array' THEN 1 END) AS indexed FROM summaries"
+      ).first();
+      return jsonResponse({ok:true, topics, edges:edges.results || [], coverage,
+        next_offset:(result.results || []).length > limit ? offset + limit : null}, 200, request, env);
+    }
+    const exact = url.searchParams.get("exact") === "1";
+    const topicPredicate = exact ? "t.value = ?" : "instr(lower(t.value), lower(?)) > 0";
     const rows = await env.SUMMARY_DB.prepare(
       `SELECT s.video_id, s.title, s.video_url, e.value AS entry_json
        FROM summaries s, json_each(s.knowledge_json, '$.entries') e
-       WHERE (? = '' OR EXISTS (SELECT 1 FROM json_each(e.value, '$.topics') t WHERE instr(lower(t.value), lower(?)) > 0))
+       WHERE (? = '' OR EXISTS (SELECT 1 FROM json_each(e.value, '$.topics') t WHERE ${topicPredicate}))
        ORDER BY s.video_id, json_extract(e.value, '$.id') LIMIT ? OFFSET ?`
     ).bind(topic, topic, limit + 1, offset).all();
     const items = (rows.results || []).slice(0, limit).map(row => ({
