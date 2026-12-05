@@ -1253,3 +1253,25 @@ test("failed archive deletion workflow keeps the Learning bank record", async ()
     assert.notEqual(await db.prepare("SELECT video_id FROM summaries WHERE video_id = ?").bind("jNQXAC9IVRw").first(),null);
   }finally{globalThis.fetch=originalFetch;}
 });
+
+test("Knowledge index filters dangling cross-video relations after archive deletion", async () => {
+  const db = memoryLibraryDb();
+  const env = {...baseEnv, SUMMARY_DB:db};
+  const a = {id:"a".repeat(64),video_id:"AAAAAAAAAAA",topics:["Science"]};
+  const b = {id:"b".repeat(64),video_id:"BBBBBBBBBBB",topics:["Science"]};
+  const edge = {source:b.id,target:a.id,relation:"DUPLICATE"};
+  db.seedVideo(a.video_id,{video_id:a.video_id,title:"First",video_url:"https://www.youtube.com/watch?v="+a.video_id,knowledge_json:JSON.stringify({entries:[a],relations:[]}),keywords_json:"[]"});
+  db.seedVideo(b.video_id,{video_id:b.video_id,title:"Second",video_url:"https://www.youtube.com/watch?v="+b.video_id,knowledge_json:JSON.stringify({entries:[b],relations:[edge]}),keywords_json:"[]"});
+  await db.prepare("INSERT INTO library_sync_state (sync_key, checked_at) VALUES (?, ?)").bind("archives",new Date().toISOString()).run();
+  const session = await createSessionToken("leweex95","74991597",env);
+  const auth = {Origin:env.PAGES_ORIGIN,Authorization:`Bearer ${session.token}`};
+  const url = "https://bridge.workers.dev/api/library/knowledge?topic=science";
+  const before = await (await handleRequest(new Request(url,{headers:auth}),env)).json();
+  assert.equal(before.items.length,2);
+  assert.deepEqual(before.relations,[edge]);
+  await db.batch([db.prepare("DELETE FROM summaries WHERE video_id IN (?)").bind(a.video_id)]);
+  const after = await (await handleRequest(new Request(url,{headers:auth}),env)).json();
+  assert.equal(after.items.length,1);
+  assert.equal(after.items[0].video_id,b.video_id);
+  assert.deepEqual(after.relations,[]);
+});
