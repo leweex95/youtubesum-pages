@@ -18,7 +18,7 @@ test("D1 migration and real SQLite queries preserve source identity and exclude 
     assert.equal(files.at(-1), "0006_knowledge_index.sql");
     db.exec(readFileSync(new URL(files.at(-1),directory),"utf8"));
     assert.equal(db.prepare("SELECT knowledge_json FROM summaries").get().knowledge_json,null);
-    const a = {id:"a".repeat(64),video_id:"AAAAAAAAAAA",topics:["Science","Research"]};
+    const a = {id:"a".repeat(64),video_id:"AAAAAAAAAAA",topics:["Science","Research"],event_date:"2025-01-01"};
     const b = {id:"b".repeat(64),video_id:"BBBBBBBBBBB",topics:["Science"]};
     const relation = {source:b.id,target:a.id,relation:"DUPLICATE"};
     const knowledge = (entries,relations) => JSON.stringify({entries,relations});
@@ -63,6 +63,8 @@ test("D1 migration and real SQLite queries preserve source identity and exclude 
     const dated = await get("&start=2026-02-01");
     assert.deepEqual(dated.items.map(e=>e.id),[b.id]);
     assert.equal(dated.items[0].published,"2026-02-01");
+    const events = await get("&date_basis=event&start=2025-01-01&end=2025-01-01");
+    assert.deepEqual(events.items.map(e=>e.id),[a.id]);
     const first = await get("&limit=1");
     assert.equal(first.items.length,1);
     assert.equal(first.next_offset,1);

@@ -946,6 +946,10 @@ function validateKnowledge(payload, videoId, summaries) {
         typeof summaries[e.summary_format] !== "string" || !summaries[e.summary_format].includes(e.evidence) ||
         !Array.isArray(e.topics) || e.topics.length < 1 || e.topics.length > 10 ||
         e.topics.some(t => typeof t !== "string" || !t.trim() || t.length > 100)) throw new Error("invalid_entry");
+    if (e.event_date != null || e.date_evidence != null) {
+      if (!validBriefingDay(e.event_date) || typeof e.date_evidence !== "string" ||
+          !e.evidence.includes(e.date_evidence) || explicitKnowledgeDate(e.date_evidence) !== e.event_date) throw Error("invalid_event_date");
+    }
     ids.add(e.id);
   }
   for (const r of payload.relations) {
@@ -953,6 +957,17 @@ function validateKnowledge(payload, videoId, summaries) {
         !KNOWLEDGE_RELATIONS.has(r.relation)) throw new Error("invalid_relation");
   }
   return payload;
+}
+
+function explicitKnowledgeDate(value) {
+  if (validBriefingDay(value)) return value;
+  const months=["january","february","march","april","may","june","july","august","september","october","november","december"];
+  const dmy=/^(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})$/.exec(value);
+  const mdy=/^([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})$/.exec(value);
+  if(!dmy&&!mdy)return null;
+  const month=months.indexOf((dmy?dmy[2]:mdy[1]).toLowerCase())+1;
+  const normalized=(dmy?dmy[3]:mdy[3])+"-"+String(month).padStart(2,"0")+"-"+String(Number(dmy?dmy[1]:mdy[2])).padStart(2,"0");
+  return validBriefingDay(normalized)?normalized:null;
 }
 
 function validBriefingDay(value) {
@@ -965,7 +980,7 @@ async function requestBriefing(request, env) {
   const body=await readJsonLimited(request).catch(()=>null);
   if (!body || typeof body.topic!=="string" || !body.topic.trim() || body.topic.length>100 ||
       typeof body.language!=="string" || !/^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$/.test(body.language) ||
-      ![5,15,30].includes(body.minutes) || typeof body.audio!=="boolean" || typeof body.related!=="boolean" ||
+      ![5,15,30].includes(body.minutes) || !["published","event"].includes(body.date_basis||"published") || typeof body.audio!=="boolean" || typeof body.related!=="boolean" ||
       (body.start && !validBriefingDay(body.start)) || (body.end && !validBriefingDay(body.end)) ||
       (body.start && body.end && body.start>body.end)) return jsonResponse({ok:false,error:"invalid_briefing"},400,request,env);
   const id=crypto.randomUUID().replaceAll("-","");
@@ -975,7 +990,7 @@ async function requestBriefing(request, env) {
     const result=await fetch(GITHUB_API+"/repos/"+repo+"/actions/workflows/knowledge-briefing.yml/dispatches",{
       method:"POST",headers:githubHeaders(token),signal:AbortSignal.timeout(12000),
       body:JSON.stringify({ref:env.WORKFLOW_REF,inputs:{request_id:id,topic:body.topic.trim(),language:body.language,
-        minutes:String(body.minutes),start:body.start||"",end:body.end||"",audio:String(body.audio),related:String(body.related)}})
+        minutes:String(body.minutes),start:body.start||"",end:body.end||"",date_basis:body.date_basis||"published",audio:String(body.audio),related:String(body.related)}})
     });
     if(!result.ok) return jsonResponse({ok:false,error:result.status===404?"briefing_workflow_unavailable":"briefing_dispatch_failed"},502,request,env);
     return jsonResponse({ok:true,request_id:id,state:"queued",actions_url:"https://github.com/"+repo+"/actions/workflows/knowledge-briefing.yml"},202,request,env);
@@ -1015,11 +1030,12 @@ async function getLibraryKnowledge(request, env) {
   if (!env.SUMMARY_DB) return jsonResponse({ ok: false, error: "library_unavailable" }, 503, request, env);
   const url = new URL(request.url);
   const topic = url.searchParams.get("topic") || "";
+  const dateBasis = url.searchParams.get("date_basis") || "published";
   const start = url.searchParams.get("start") || "";
   const end = url.searchParams.get("end") || "";
   const offset = Number(url.searchParams.get("offset") || "0");
   const limit = Number(url.searchParams.get("limit") || "50");
-  if ((start && !validBriefingDay(start)) || (end && !validBriefingDay(end)) || (start && end && start>end) || topic.length > 100 || !Number.isSafeInteger(offset) || offset < 0 || offset > 100000 ||
+  if (!["published","event"].includes(dateBasis) || (start && !validBriefingDay(start)) || (end && !validBriefingDay(end)) || (start && end && start>end) || topic.length > 100 || !Number.isSafeInteger(offset) || offset < 0 || offset > 100000 ||
       !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
     return jsonResponse({ ok: false, error: "invalid_request" }, 400, request, env);
   }
@@ -1055,13 +1071,14 @@ async function getLibraryKnowledge(request, env) {
     }
     const exact = url.searchParams.get("exact") === "1";
     const topicPredicate = exact ? "t.value = ?" : "instr(lower(t.value), lower(?)) > 0";
+    const timelineDate = dateBasis==="event" ? "json_extract(e.value, '$.event_date')" : "COALESCE(s.upload_date, substr(s.upload_datetime,1,10))";
     const rows = await env.SUMMARY_DB.prepare(
        `SELECT s.video_id, s.title, s.video_url, COALESCE(s.upload_date, substr(s.upload_datetime,1,10)) AS published, e.value AS entry_json
        FROM summaries s, json_each(s.knowledge_json, '$.entries') e
        WHERE (? = '' OR EXISTS (SELECT 1 FROM json_each(e.value, '$.topics') t WHERE ${topicPredicate}))
-         AND (? = '' OR COALESCE(s.upload_date, substr(s.upload_datetime,1,10)) >= ?)
-         AND (? = '' OR COALESCE(s.upload_date, substr(s.upload_datetime,1,10)) <= ?)
-       ORDER BY published IS NULL, published, s.video_id, json_extract(e.value, '$.id') LIMIT ? OFFSET ?`
+         AND (? = '' OR ${timelineDate} >= ?)
+         AND (? = '' OR ${timelineDate} <= ?)
+       ORDER BY ${timelineDate} IS NULL, ${timelineDate}, s.video_id, json_extract(e.value, '$.id') LIMIT ? OFFSET ?`
     ).bind(topic, topic, start, start, end, end, limit + 1, offset).all();
     const items = (rows.results || []).slice(0, limit).map(row => ({
       ...JSON.parse(row.entry_json), title: row.title, url: row.video_url, published:row.published || null,
