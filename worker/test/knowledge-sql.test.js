@@ -1,0 +1,64 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { readFileSync, readdirSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { webcrypto } from "node:crypto";
+import { createSessionToken, handleRequest } from "../src/index.js";
+
+if (!globalThis.crypto) globalThis.crypto = webcrypto;
+
+test("D1 migration and real SQLite queries preserve source identity and exclude deleted relations", async () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    const directory = new URL("../migrations/", import.meta.url);
+    const files = readdirSync(directory).filter(name => name.endsWith(".sql")).sort();
+    for (const name of files.slice(0,-1)) db.exec(readFileSync(new URL(name,directory),"utf8"));
+    db.prepare("INSERT INTO summaries (video_id,title,video_url,summarized_at,output_language,summaries_json,keywords_json,updated_at) VALUES (?,?,?,?,?,?,?,?)").run(
+      "AAAAAAAAAAA","Legacy","https://www.youtube.com/watch?v=AAAAAAAAAAA","2026-01-01","en","{}","[]","2026-01-01");
+    assert.equal(files.at(-1), "0006_knowledge_index.sql");
+    db.exec(readFileSync(new URL(files.at(-1),directory),"utf8"));
+    assert.equal(db.prepare("SELECT knowledge_json FROM summaries").get().knowledge_json,null);
+    const a = {id:"a".repeat(64),video_id:"AAAAAAAAAAA",topics:["Science"]};
+    const b = {id:"b".repeat(64),video_id:"BBBBBBBBBBB",topics:["Science"]};
+    const relation = {source:b.id,target:a.id,relation:"DUPLICATE"};
+    const knowledge = (entries,relations) => JSON.stringify({entries,relations});
+    db.prepare("UPDATE summaries SET archive_sha=?, knowledge_json=? WHERE video_id=?").run("1".repeat(40),knowledge([a],[]),a.video_id);
+    db.prepare("INSERT INTO summaries (video_id,title,video_url,summarized_at,output_language,summaries_json,keywords_json,updated_at,archive_sha,knowledge_json) VALUES (?,?,?,?,?,?,?,?,?,?)").run(
+      b.video_id,"Second","https://www.youtube.com/watch?v="+b.video_id,"2026-01-02","en","{}","[]","2026-01-02","2".repeat(40),knowledge([b],[relation]));
+    db.prepare("INSERT INTO library_sync_state (sync_key,checked_at) VALUES (?,?)").run("archives",new Date().toISOString());
+    const d1 = {prepare(sql) {
+      let args = [];
+      return {
+        bind(...values) {args = values; return this;},
+        async first() {return db.prepare(sql).get(...args) || null;},
+        async all() {return {results:db.prepare(sql).all(...args)};},
+      };
+    }};
+    const env = {
+      PAGES_ORIGIN:"https://leweex95.github.io",
+      ALLOWED_GITHUB_LOGIN:"leweex95",
+      ALLOWED_GITHUB_USER_ID:"74991597",
+      SESSION_SIGNING_SECRET:"test-session-signing-secret-32-bytes-minimum",
+      SUMMARY_DB:d1,
+    };
+    const session = await createSessionToken("leweex95","74991597",env);
+    const headers = {Origin:env.PAGES_ORIGIN,Authorization:`Bearer ${session.token}`};
+    const url = "https://bridge.workers.dev/api/library/knowledge?topic=science";
+    const get = async (suffix="") => {
+      const response = await handleRequest(new Request(url+suffix,{headers}),env);
+      assert.equal(response.status,200);
+      return response.json();
+    };
+    const first = await get("&limit=1");
+    assert.equal(first.items.length,1);
+    assert.equal(first.next_offset,1);
+    assert.deepEqual(first.relations,[relation]);
+    assert.equal((await get("&limit=1&offset=1")).items[0].id,b.id);
+    db.prepare("DELETE FROM summaries WHERE video_id=?").run(a.video_id);
+    const result = await get();
+    assert.deepEqual(result.items.map(e=>e.id),[b.id]);
+    assert.deepEqual(result.relations,[]);
+    db.prepare("UPDATE summaries SET knowledge_json=? WHERE video_id=?").run(knowledge([{...b,topics:["Economy"]}],[]),b.video_id);
+    assert.equal((await get()).items.length,0);
+  } finally { db.close(); }
+});
