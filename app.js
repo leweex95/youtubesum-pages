@@ -848,6 +848,30 @@
     deleteLibraryButton.textContent = count ? `Delete selected (${count})` : "Delete selected";
   }
 
+  function showLibraryDeleteProgress(message, actionsUrl = "", loading = false) {
+    libraryFeedback.replaceChildren();
+    if (loading) {
+      const spinner = document.createElement("span");
+      spinner.className = "spinner";
+      spinner.setAttribute("aria-hidden", "true");
+      libraryFeedback.append(spinner, document.createTextNode(" "));
+    }
+    libraryFeedback.append(document.createTextNode(message));
+    if (actionsUrl) {
+      try {
+        const url = new URL(actionsUrl);
+        if (url.protocol === "https:" && url.hostname === "github.com") {
+          const link = document.createElement("a");
+          link.href = url.href;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          link.textContent = " Open Actions";
+          libraryFeedback.append(link);
+        }
+      } catch { /* Keep the status visible when a malformed Actions URL is returned. */ }
+    }
+  }
+
   function displayDate(value) {
     if (!value) return "—";
     const date = new Date(value);
@@ -1155,9 +1179,11 @@
       const result = await response.json();
       actionsUrl = result.actions_url || "";
       if (!response.ok || !result.request_id) throw new Error(result.error || "delete_workflow_dispatch_failed");
+      libraryDeleteDialog.close();
+      showLibraryDeleteProgress("Deletion accepted by GitHub Actions. Waiting for the repository commit…", actionsUrl, true);
       let completed = false;
-      for (let attempt = 0; attempt < 120; attempt += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 3000));
+      for (let attempt = 0; attempt < 90; attempt += 1) {
+        if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 2000));
         const statusResponse = await backendFetch(`${bridgeOrigin}/api/library/delete/${encodeURIComponent(result.request_id)}`, {
           headers:{Authorization:`Bearer ${sessionToken}`},
         });
@@ -1165,35 +1191,26 @@
         actionsUrl = status.actions_url || actionsUrl;
         if (!statusResponse.ok || status.state === "failed") throw new Error(status.error || "repository_delete_failed");
         if (status.state === "completed") { completed = true; break; }
-        libraryFeedback.textContent = status.state === "in_progress"
-          ? "The repository is committing the permanent deletion…"
-          : "Deletion is queued in private Actions…";
+        showLibraryDeleteProgress(status.state === "in_progress"
+          ? "GitHub is committing the permanent deletion…"
+          : "Deletion is queued in private Actions…", actionsUrl, true);
       }
       if (!completed) throw new Error("delete_workflow_timeout");
       const deletedIds = new Set(ids);
       libraryItems = libraryItems.filter((item) => !deletedIds.has(item.video_id));
       for (const id of deletedIds) selectedHistory.delete(id);
       renderLibrary();
-      libraryDeleteDialog.close();
-      libraryFeedback.textContent = `${ids.length} ${ids.length === 1 ? "video" : "videos"} permanently deleted from the repository and Learning bank.`;
+      showLibraryDeleteProgress(`${ids.length} ${ids.length === 1 ? "video" : "videos"} permanently deleted from the repository and Learning bank.`, actionsUrl);
       try { await loadLibraryKeywords(); } catch { /* Deletion is complete even if filters need a reload. */ }
     } catch (error) {
       const message = error.message === "unauthorized"
         ? "Your sign-in expired. Sign in again before deleting."
         : error.message === "delete_workflow_unavailable"
           ? "The permanent deletion workflow is not available on the repository’s default branch yet. No entry was removed."
-        : error.message === "delete_workflow_timeout"
-          ? "Deletion is still running. Check private Actions before retrying."
-          : `Deletion failed (${error.message || "unknown_error"}). No entry was removed from the Learning bank.`;
-      libraryFeedback.replaceChildren(document.createTextNode(message));
-      if (actionsUrl) {
-        const link = document.createElement("a");
-        link.href = actionsUrl;
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
-        link.textContent = " Open Actions run";
-        libraryFeedback.append(link);
-      }
+        : error.message === "delete_workflow_timeout" || error.message === "delete_workflow_status_unavailable"
+          ? "GitHub accepted the deletion, but the page could not confirm its final status. Check Actions before retrying; the repository may already have been updated."
+          : `Deletion failed (${error.message || "unknown_error"}). Check Actions to confirm whether the repository commit completed.`;
+      showLibraryDeleteProgress(message, actionsUrl);
     } finally {
       libraryLoading = false;
       confirmLibraryDelete.disabled = false;
