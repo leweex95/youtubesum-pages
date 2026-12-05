@@ -71,6 +71,15 @@ test("Learning bank refreshes on demand and confirms permanent repository deleti
   assert.match(css, /\.library-delete-dialog::backdrop/);
 });
 
+test("Learning bank deletion closes confirmation on acceptance and keeps live status visible", async () => {
+  const script = await read("app.js");
+  assert.match(script, /libraryDeleteDialog\.close\(\);\s*showLibraryDeleteProgress\("Deletion accepted by GitHub Actions/);
+  assert.match(script, /function showLibraryDeleteProgress\(message, actionsUrl = "", loading = false\)/);
+  assert.match(script, /status\.state === "in_progress"\s*\? "GitHub is committing the permanent deletion/);
+  assert.match(script, /repository may already have been updated/);
+  assert.match(script, /attempt < 90/);
+});
+
 test("Learning bank presents linked video metadata, multi-keyword filters, and a traceability tab", async () => {
   const [html, script, css, worker, migration] = await Promise.all([
     read("index.html"), read("app.js"), read("styles.css"), read("worker/src/index.js"), read("worker/migrations/0005_library_trace.sql"),
