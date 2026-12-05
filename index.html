@@ -5,10 +5,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#111519">
     <meta name="referrer" content="no-referrer">
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://youtubesum-submit.csibi-levente14.workers.dev; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://youtubesum-submit.csibi-levente14.workers.dev; img-src 'self' data: https://youtubesum-submit.csibi-levente14.workers.dev https://img.youtube.com https://i.ytimg.com; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
     <meta name="description" content="A personal, multi-stage YouTube workflow: caption retrieval, agentic ChatGPT summarization, optional Kaggle GPU speech recognition and narration, and private email delivery.">
     <title>YouTube Summary Desk · Personal project</title>
-    <link rel="stylesheet" href="styles.css?v=20261204-learning-bank-filter1">
+    <link rel="stylesheet" href="styles.css?v=20261205-knowledge-map1">
     <link rel="stylesheet" href="theme.css?v=20261203-caption-layout3">
     <script src="theme.js" defer></script>
   </head>
@@ -44,7 +44,43 @@
       <nav class="tab-bar dashboard-tabs" role="tablist" aria-label="Dashboard views">
         <button id="request-tab" class="tab-button" type="button" role="tab" aria-selected="true" aria-controls="request-panel" title="Start a request for one YouTube video.">New summary</button>
         <button id="library-tab" class="tab-button" type="button" role="tab" aria-selected="false" aria-controls="library-panel" tabindex="-1" disabled title="Sign in to browse past summaries and resend them by email.">My learning bank <svg class="tab-lock" aria-hidden="true" viewBox="0 0 16 16"><path d="M4.5 7V5a3.5 3.5 0 0 1 7 0v2M3 7h10v7H3z"/></svg></button>
+        <button id="knowledge-tab" class="tab-button" type="button" role="tab" aria-selected="false" aria-controls="knowledge-panel" tabindex="-1" disabled title="Sign in to explore accumulated knowledge.">Knowledge map</button>
       </nav>
+      <section id="knowledge-panel" role="tabpanel" aria-labelledby="knowledge-tab" hidden>
+        <header class="library-header">
+          <div><h2>Knowledge map</h2><p>Explore topics connected by shared knowledge entries. Select a topic to read its source-linked claims, events and insights.</p></div>
+          <button id="refresh-knowledge" class="library-refresh" type="button" aria-label="Refresh knowledge map" title="Refresh knowledge map">↻</button>
+        </header>
+        <p id="knowledge-feedback" role="status"></p>
+        <form id="knowledge-search-form" class="knowledge-controls">
+          <label for="knowledge-search">Find a topic</label>
+          <input id="knowledge-search" type="search" maxlength="100" placeholder="Search topics">
+          <button type="submit">Search</button>
+        </form>
+        <p id="knowledge-coverage" class="knowledge-caption"></p>
+        <div class="knowledge-layout">
+          <div class="knowledge-map-area">
+            <svg id="knowledge-graph" viewBox="0 0 760 510" role="group" aria-label="Topic connections"></svg>
+            <p class="knowledge-caption">Lines indicate topics sharing an entry, not causal relationships. The map displays up to 16 topics at a time.</p>
+          </div>
+          <div>
+            <h3>Topics</h3>
+            <div id="knowledge-topics"></div>
+            <div class="knowledge-controls">
+              <button id="knowledge-prev" type="button" disabled>Previous</button>
+              <button id="knowledge-next" type="button" disabled>Next</button>
+            </div>
+          </div>
+        </div>
+        <section id="knowledge-detail" hidden aria-labelledby="knowledge-detail-heading">
+          <h3 id="knowledge-detail-heading"></h3>
+          <p id="knowledge-detail-status" role="status"></p>
+          <div id="knowledge-entries"></div>
+          <button id="knowledge-more" type="button" hidden>Load more entries</button>
+          <h4>Connections between entries</h4>
+          <div id="knowledge-relations"></div>
+        </section>
+      </section>
       <section id="library-panel" role="tabpanel" aria-labelledby="library-tab" hidden>
         <header class="library-header">
           <div><h2>My learning bank</h2><p>Search your saved videos, filter by topic, or open one to revisit its transcript and notes.</p></div>
@@ -63,7 +99,7 @@
           <table id="library-table">
             <thead><tr>
               <th scope="col" aria-label="Select"></th>
-              <th scope="col" aria-label="Thumbnail"></th>
+              <th scope="col" class="thumbnail-heading">Thumbnail</th>
               <th scope="col" aria-sort="none"><button type="button" data-library-sort="title">Video</button></th>
               <th scope="col" aria-sort="none"><button type="button" data-library-sort="channel">Channel</button></th>
               <th scope="col" aria-sort="none"><button type="button" data-library-sort="video_language">Video language</button></th>
@@ -188,7 +224,7 @@
 
       </section>
     </main>
-    <script src="app.js?v=20261204-learning-bank3" defer></script>
+    <script src="app.js?v=20261205-knowledge-map1" defer></script>
   <dialog id="library-detail" class="library-detail-dialog" aria-labelledby="library-detail-title">
     <article class="library-detail-card">
       <header class="library-detail-header">
