@@ -1163,7 +1163,11 @@
   };
   const knowledgeEl = id => document.getElementById(id);
   const topicPageSize = 16;
+  let briefingId = null, briefingEpoch = 0, briefingBusy = false;
   function resetKnowledge() {
+    briefingEpoch++; briefingId=null; briefingBusy=false;
+    knowledgeEl("briefing-status").replaceChildren(); knowledgeEl("briefing-check").hidden=true; knowledgeEl("briefing-submit").disabled=false;
+    knowledgeEl("knowledge-start").value=""; knowledgeEl("knowledge-end").value="";
     knowledge.overviewEpoch++;
     knowledge.detailEpoch++;
     Object.assign(knowledge, {topicOffset:0,nextTopic:null,query:"",selected:"",nextEntry:null,topics:[],edges:[],entries:[],relations:[]});
@@ -1252,7 +1256,8 @@
       const source=document.createElement("a");
       source.textContent=entry.title||entry.video_id;source.target="_blank";source.rel="noopener noreferrer";
       if(/^[A-Za-z0-9_-]{11}$/.test(entry.video_id))source.href="https://www.youtube.com/watch?v="+entry.video_id;
-      article.append(heading,evidence,source);
+      const published=document.createElement("p");published.className="knowledge-caption";published.textContent="Source published: "+(entry.published||"Unknown");
+      article.append(heading,published,evidence,source);
       container.append(article);
     }
     const names=new Map(knowledge.entries.map(e=>[e.id,e.text]));
@@ -1272,7 +1277,7 @@
     knowledgeEl("knowledge-detail-status").textContent="Loading entries…";
     knowledgeEl("knowledge-more").disabled=true;
     try {
-      const result=await knowledgeRequest({topic,exact:1,offset,limit:50},token);
+      const result=await knowledgeRequest({topic,exact:1,offset,limit:50,start:knowledgeEl("knowledge-start").value,end:knowledgeEl("knowledge-end").value},token);
       if(token!==sessionToken||epoch!==knowledge.detailEpoch)return;
       const entries=new Map((offset?knowledge.entries:[]).map(e=>[e.id,e]));
       for(const entry of result.items)entries.set(entry.id,entry);
@@ -1300,6 +1305,59 @@
   knowledgeEl("knowledge-prev").addEventListener("click",()=>void loadKnowledgeOverview(Math.max(0,knowledge.topicOffset-topicPageSize)));
   knowledgeEl("knowledge-next").addEventListener("click",()=>{if(knowledge.nextTopic!==null)void loadKnowledgeOverview(knowledge.nextTopic);});
   knowledgeEl("knowledge-more").addEventListener("click",()=>{if(knowledge.nextEntry!==null)void loadKnowledgeEntries(knowledge.nextEntry);});
+  knowledgeEl("knowledge-apply-dates").addEventListener("click",()=>{if(knowledge.selected)void selectKnowledgeTopic(knowledge.selected);});
+  function briefingMessage(message, link, label) {
+    const status=knowledgeEl("briefing-status");
+    status.replaceChildren(document.createTextNode(message));
+    if(link){
+      try{
+        const url=new URL(link);
+        if(url.protocol==="https:"&&url.hostname==="github.com"&&url.pathname.startsWith("/leweex95/youtubesum/actions/")){
+          const a=document.createElement("a");a.href=url.href;a.target="_blank";a.rel="noopener noreferrer";a.textContent=label||"Open Actions";status.append(document.createTextNode(" "),a);
+        }
+      }catch{}
+    }
+  }
+  async function checkBriefing() {
+    if(!ensureSession()||!briefingId)return;
+    const token=sessionToken, id=briefingId, epoch=++briefingEpoch;
+    knowledgeEl("briefing-check").disabled=true;
+    try{
+      const response=await backendFetch(bridgeOrigin+"/api/library/briefing/"+id,{headers:{Authorization:"Bearer "+token},cache:"no-store"});
+      const result=await response.json();
+      if(token!==sessionToken||epoch!==briefingEpoch)return;
+      if(!response.ok||!result.ok)throw Error(result.error||"status unavailable");
+      if(result.state==="completed"){
+        briefingMessage("Briefing ready. Private ZIP contains the summary, source manifest and MP3 if requested.",result.download_url,"Download briefing");
+        knowledgeEl("briefing-check").hidden=true;briefingBusy=false;
+      }else if(["failed","unavailable"].includes(result.state)){
+        briefingMessage("Briefing "+result.state+".",result.actions_url);knowledgeEl("briefing-check").hidden=true;briefingBusy=false;
+      }else{
+        briefingMessage("Briefing "+result.state+". Check status after the runner has processed it.",result.actions_url);knowledgeEl("briefing-check").hidden=false;
+      }
+    }catch(error){if(token===sessionToken&&epoch===briefingEpoch)briefingMessage("Could not verify briefing status: "+error.message);}
+    finally{if(token===sessionToken&&epoch===briefingEpoch){knowledgeEl("briefing-check").disabled=false;knowledgeEl("briefing-submit").disabled=briefingBusy;}}
+  }
+  knowledgeEl("briefing-check").addEventListener("click",()=>void checkBriefing());
+  knowledgeEl("briefing-form").addEventListener("submit",async event=>{
+    event.preventDefault();
+    if(!ensureSession()||!knowledge.selected||briefingBusy)return;
+    const token=sessionToken, epoch=++briefingEpoch;
+    const body={topic:knowledge.selected,start:knowledgeEl("knowledge-start").value,end:knowledgeEl("knowledge-end").value,
+      minutes:Number(knowledgeEl("briefing-minutes").value),language:knowledgeEl("briefing-language").value,
+      related:knowledgeEl("briefing-related").checked,audio:knowledgeEl("briefing-audio").checked};
+    if(body.start&&body.end&&body.start>body.end){briefingMessage("Invalid date range.");return;}
+    briefingBusy=true;knowledgeEl("briefing-submit").disabled=true;knowledgeEl("briefing-check").hidden=true;briefingId=null;
+    briefingMessage("Submitting briefing request…");
+    try{
+      const response=await backendFetch(bridgeOrigin+"/api/library/briefing",{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify(body)});
+      const result=await response.json();
+      if(token!==sessionToken||epoch!==briefingEpoch)return;
+      if(!response.ok||!result.ok||!(/^[a-f0-9]{32}$/).test(result.request_id))throw Error(result.error||"dispatch unconfirmed");
+      briefingId=result.request_id;knowledgeEl("briefing-check").hidden=false;
+      briefingMessage("Briefing queued on Windows runner.",result.actions_url);
+    }catch(error){if(token===sessionToken&&epoch===briefingEpoch){briefingBusy=false;knowledgeEl("briefing-submit").disabled=false;briefingMessage("Briefing submission could not be confirmed: "+error.message+". Check Actions before retrying.");}}
+  });
   document.querySelector(".dashboard-tabs")?.addEventListener("keydown",event=>{
     if(!["ArrowLeft","ArrowRight","Home","End"].includes(event.key))return;
     const tabs=[requestTab,libraryTab,knowledgeTab].filter(tab=>!tab.disabled);

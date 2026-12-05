@@ -1275,3 +1275,39 @@ test("Knowledge index filters dangling cross-video relations after archive delet
   assert.equal(after.items[0].video_id,b.video_id);
   assert.deepEqual(after.relations,[]);
 });
+
+test("owner briefing dispatch and status are scoped to private workflow artifacts", async()=>{
+  const generated=await crypto.subtle.generateKey({name:"RSASSA-PKCS1-v1_5",modulusLength:2048,publicExponent:Uint8Array.of(1,0,1),hash:"SHA-256"},true,["sign","verify"]);
+  const pkcs8=Buffer.from(await crypto.subtle.exportKey("pkcs8",generated.privateKey));
+  const privateKey=createPrivateKey({key:pkcs8,format:"der",type:"pkcs8"}).export({format:"pem",type:"pkcs1"}).toString();
+  const env={...baseEnv,GITHUB_APP_PRIVATE_KEY:privateKey};
+  const session=await createSessionToken("leweex95","74991597",env);
+  const headers={Origin:env.PAGES_ORIGIN,Authorization:`Bearer ${session.token}`,"Content-Type":"application/json"};
+  const url="https://bridge.workers.dev/api/library/briefing";
+  const original=globalThis.fetch;
+  let dispatched, expired=false;
+  globalThis.fetch=async(input,init={})=>{
+    const address=String(input);
+    if(address.endsWith("/app/installations/67890/access_tokens"))return Response.json({token:"temporary-token"},{status:201});
+    if(address.endsWith("/knowledge-briefing.yml/dispatches")){dispatched=JSON.parse(init.body);return new Response(null,{status:204});}
+    if(address.includes("/knowledge-briefing.yml/runs?"))return Response.json({workflow_runs:[{id:123,display_title:"Knowledge briefing request "+dispatched.inputs.request_id,head_branch:"main",status:"completed",conclusion:"success"}]});
+    if(address.includes("/runs/123/artifacts"))return Response.json({artifacts:[{id:456,name:"briefing-"+dispatched.inputs.request_id,expired}]});
+    throw Error("Unexpected request "+address);
+  };
+  try{
+    assert.equal((await handleRequest(new Request(url,{method:"POST",headers:{Origin:env.PAGES_ORIGIN},body:"{}"}),env)).status,401);
+    const payload={topic:"Science",language:"en",minutes:15,related:true,audio:true,start:"2026-01-01",end:"2026-12-01"};
+    const post=body=>handleRequest(new Request(url,{method:"POST",headers,body:JSON.stringify(body)}),env);
+    assert.equal((await post({...payload,start:"2026-02-31"})).status,400);
+    const response=await post(payload);
+    assert.equal(response.status,202);
+    const result=await response.json();
+    assert.equal(dispatched.inputs.topic,"Science");
+    assert.equal(dispatched.inputs.minutes,"15");
+    assert.equal(dispatched.inputs.request_id,result.request_id);
+    const status=async()=>await (await handleRequest(new Request(url+"/"+result.request_id,{headers}),env)).json();
+    assert.equal((await status()).download_url,"https://github.com/leweex95/youtubesum/actions/runs/123/artifacts/456");
+    expired=true;
+    assert.equal((await status()).state,"unavailable");
+  }finally{globalThis.fetch=original;}
+});

@@ -490,3 +490,7 @@ dialog pre { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 80vw; }
 .knowledge-entry blockquote { margin: .5rem 0; padding-left: .75rem; border-left: 2px solid var(--line); color: var(--muted); font-size: .9rem; }
 #knowledge-relations p { font-size: .85rem; overflow-wrap: anywhere; }
 @media (max-width: 760px) { #knowledge-panel { padding: 12px; } .knowledge-layout { grid-template-columns: minmax(0,1fr); } .dashboard-tabs { gap: .2rem; } .dashboard-tabs .tab-button { padding: .3rem .45rem; font-size: .75rem; } }
+
+#briefing-form label { display: flex; align-items: center; gap: .35rem; font-size: .82rem; }
+#briefing-form input[type=date], #briefing-form select { flex: initial; min-width: 0; max-width: 100%; padding: .35rem; background: var(--panel-soft); color: var(--text); border: 1px solid var(--line); border-radius: 6px; }
+#briefing-status { overflow-wrap: anywhere; }
