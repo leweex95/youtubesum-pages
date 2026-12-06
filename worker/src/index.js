@@ -1845,7 +1845,7 @@ function preflight(request, env) {
   return new Response(null, {
     status: 204,
     headers: securityHeaders({
-      ...corsHeaders(origin),
+      ...corsHeaders(origin, request),
       "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
       "Access-Control-Allow-Headers": "Authorization, Content-Type",
       "Access-Control-Max-Age": "600",
@@ -1856,15 +1856,16 @@ function preflight(request, env) {
 
 function jsonResponse(value, status, request, env) {
   const origin = request.headers.get("Origin") || "";
-  const cors = origin && origin === env.PAGES_ORIGIN ? corsHeaders(origin) : {};
+  const cors = origin && origin === env.PAGES_ORIGIN ? corsHeaders(origin, request) : {};
   return new Response(JSON.stringify(value), {
     status,
     headers: securityHeaders({ "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...cors }),
   });
 }
 
-function corsHeaders(origin) {
-  return { "Access-Control-Allow-Origin": origin, "Access-Control-Allow-Credentials": "true", "Vary": "Origin" };
+function corsHeaders(origin, request) {
+  const sessionRoute = /^\/auth\/session\/(remember|renew|logout)$/.test(new URL(request.url).pathname);
+  return { "Access-Control-Allow-Origin": origin, "Vary": "Origin", ...(sessionRoute ? {"Access-Control-Allow-Credentials":"true"} : {}) };
 }
 
 function securityHeaders(headers = {}) {
