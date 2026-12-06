@@ -12,11 +12,12 @@ test("D1 migration and real SQLite queries preserve source identity and exclude 
   try {
     const directory = new URL("../migrations/", import.meta.url);
     const files = readdirSync(directory).filter(name => name.endsWith(".sql")).sort();
-    for (const name of files.slice(0,-1)) db.exec(readFileSync(new URL(name,directory),"utf8"));
+    const knowledgeMigration = files.indexOf("0006_knowledge_index.sql");
+    assert.ok(knowledgeMigration >= 0);
+    for (const name of files.slice(0,knowledgeMigration)) db.exec(readFileSync(new URL(name,directory),"utf8"));
     db.prepare("INSERT INTO summaries (video_id,title,video_url,summarized_at,output_language,summaries_json,keywords_json,updated_at) VALUES (?,?,?,?,?,?,?,?)").run(
       "AAAAAAAAAAA","Legacy","https://www.youtube.com/watch?v=AAAAAAAAAAA","2026-01-01","en","{}","[]","2026-01-01");
-    assert.equal(files.at(-1), "0006_knowledge_index.sql");
-    db.exec(readFileSync(new URL(files.at(-1),directory),"utf8"));
+    for (const name of files.slice(knowledgeMigration)) db.exec(readFileSync(new URL(name,directory),"utf8"));
     assert.equal(db.prepare("SELECT knowledge_json FROM summaries").get().knowledge_json,null);
     const a = {id:"a".repeat(64),video_id:"AAAAAAAAAAA",topics:["Science","Research"],text:"First assertion",event_date:"2025-01-01"};
     const b = {id:"b".repeat(64),video_id:"BBBBBBBBBBB",topics:["Science"],text:"Second assertion"};

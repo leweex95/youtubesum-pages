@@ -2,6 +2,8 @@ const encoder = new TextEncoder();
 const GITHUB_API = "https://api.github.com";
 const OWNER_ACTIONS_URL = "https://github.com/leweex95/youtubesum/actions/workflows/summarize.yml";
 const SESSION_SECONDS = 10 * 60;
+const DEVICE_SESSION_SECONDS = 30 * 24 * 60 * 60;
+const DEVICE_COOKIE = "__Secure-youtubesum-device";
 const MAX_BODY_BYTES = 24 * 1024;
 const STT_ENGINES = new Set([
   "disabled", "local-small", "local-tiny",
@@ -126,6 +128,11 @@ export async function handleRequest(request, env, ctx) {
 
   if (url.pathname === "/auth/callback" && request.method === "GET") {
     return finishOAuth(request, env);
+  }
+
+  if (["/auth/session/remember", "/auth/session/renew", "/auth/session/logout"].includes(url.pathname)) {
+    if (request.method === "OPTIONS") return preflight(request, env);
+    if (request.method === "POST") return deviceSession(request, env, url.pathname.split("/").at(-1));
   }
 
   if (url.pathname === "/api/runner-status" && request.method === "OPTIONS") return preflight(request, env);
@@ -341,6 +348,49 @@ export async function createSessionToken(login, userId, env, now = Date.now()) {
   const encodedPayload = encodeBase64Url(encoder.encode(JSON.stringify(payload)));
   const signature = await signHmac(encodedPayload, env.SESSION_SIGNING_SECRET);
   return { token: `${encodedPayload}.${encodeBase64Url(signature)}`, expiresAt: expiry * 1000 };
+}
+
+function deviceCookie(value, maxAge) {
+  return `${DEVICE_COOKIE}=${value}; Path=/auth/session/; Max-Age=${maxAge}; Secure; HttpOnly; SameSite=None; Partitioned`;
+}
+
+async function deviceDigest(value) {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(value)) return null;
+  return encodeBase64Url(new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(value))));
+}
+
+async function deviceSession(request, env, action) {
+  if (!isAllowedPagesOrigin(request, env)) return jsonResponse({ok:false,error:"unauthorized"},401,request,env);
+  if (!env.SUMMARY_DB) return jsonResponse({ok:false,error:"device_session_unavailable"},503,request,env);
+  const db = env.SUMMARY_DB;
+  const now = Math.floor(Date.now() / 1000);
+  const digest = await deviceDigest(getCookie(request, DEVICE_COOKIE));
+  const respond = (value, status, cookie) => {
+    const response = jsonResponse(value, status, request, env);
+    if (cookie) response.headers.append("Set-Cookie", cookie);
+    return response;
+  };
+  if (action === "remember") {
+    if (!await hasOwnerSession(request, env)) return respond({ok:false,error:"unauthorized"},401);
+    const secret = encodeBase64Url(randomBytes(32));
+    const hash = await deviceDigest(secret);
+    const expires = now + DEVICE_SESSION_SECONDS;
+    await db.prepare("DELETE FROM owner_device_sessions WHERE expires_at <= ? OR token_hash = ?").bind(now,digest || "").run();
+    await db.prepare("INSERT INTO owner_device_sessions (token_hash, owner_login, owner_id, expires_at) VALUES (?, ?, ?, ?)")
+      .bind(hash,String(env.ALLOWED_GITHUB_LOGIN).toLowerCase(),String(env.ALLOWED_GITHUB_USER_ID),expires).run();
+    return respond({ok:true,rememberedUntil:expires*1000},200,deviceCookie(secret,DEVICE_SESSION_SECONDS));
+  }
+  if (action === "logout") {
+    if (digest) await db.prepare("DELETE FROM owner_device_sessions WHERE token_hash = ?").bind(digest).run();
+    return respond({ok:true},200,deviceCookie("",0));
+  }
+  const row = digest && await db.prepare("SELECT owner_login, owner_id, expires_at FROM owner_device_sessions WHERE token_hash = ?").bind(digest).first();
+  if (!row || row.expires_at <= now || row.owner_login !== String(env.ALLOWED_GITHUB_LOGIN).toLowerCase() ||
+      row.owner_id !== String(env.ALLOWED_GITHUB_USER_ID)) {
+    return respond({ok:false,error:"device_session_expired"},401,deviceCookie("",0));
+  }
+  const session = await createSessionToken(row.owner_login,row.owner_id,env);
+  return respond({ok:true,...session,rememberedUntil:row.expires_at*1000},200);
 }
 
 async function startOAuth(request, env) {
@@ -1795,7 +1845,7 @@ function preflight(request, env) {
   return new Response(null, {
     status: 204,
     headers: securityHeaders({
-      ...corsHeaders(origin),
+      ...corsHeaders(origin, request),
       "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
       "Access-Control-Allow-Headers": "Authorization, Content-Type",
       "Access-Control-Max-Age": "600",
@@ -1806,15 +1856,16 @@ function preflight(request, env) {
 
 function jsonResponse(value, status, request, env) {
   const origin = request.headers.get("Origin") || "";
-  const cors = origin && origin === env.PAGES_ORIGIN ? corsHeaders(origin) : {};
+  const cors = origin && origin === env.PAGES_ORIGIN ? corsHeaders(origin, request) : {};
   return new Response(JSON.stringify(value), {
     status,
     headers: securityHeaders({ "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...cors }),
   });
 }
 
-function corsHeaders(origin) {
-  return { "Access-Control-Allow-Origin": origin, "Vary": "Origin" };
+function corsHeaders(origin, request) {
+  const sessionRoute = /^\/auth\/session\/(remember|renew|logout)$/.test(new URL(request.url).pathname);
+  return { "Access-Control-Allow-Origin": origin, "Vary": "Origin", ...(sessionRoute ? {"Access-Control-Allow-Credentials":"true"} : {}) };
 }
 
 function securityHeaders(headers = {}) {
