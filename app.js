@@ -37,6 +37,16 @@
   let bridgeOrigin = null;
   let sessionToken = null;
   let sessionExpiresAt = 0;
+  let authEpoch = 0;
+  let renewTimer = null;
+  let renewal = null;
+  let rememberedDevice = false;
+  const ownerTokens = new Set();
+  const deviceStorageKey = "youtubesum-remembered-device";
+  const preferenceStorageKey = "youtubesum-remember-device-preference";
+  const rememberDevice = document.getElementById("remember-device");
+  try { rememberDevice.checked = window.localStorage.getItem(preferenceStorageKey) !== "no"; } catch {}
+  let trackingRecoveryAttempted = null;
   let authPopup = null;
   let popupMonitor = null;
   let busy = false;
@@ -121,15 +131,153 @@
     toast.append(text, expand, close); document.body.append(toast);
   }
   const nativeFetch = fetch;
+  function setRememberedDevice(value) {
+    rememberedDevice = value;
+    try {
+      if (value) window.localStorage.setItem(deviceStorageKey, "yes");
+      else window.localStorage.removeItem(deviceStorageKey);
+    } catch {}
+  }
+
+  function cancelRenewal() {
+    if (renewTimer !== null) window.clearTimeout(renewTimer);
+    renewTimer = null;
+    renewal = null;
+  }
+
+  function scheduleRenewal(delay = Math.max(1000, sessionExpiresAt - Date.now() - 60_000)) {
+    if (renewTimer !== null) window.clearTimeout(renewTimer);
+    if (!rememberedDevice) return;
+    renewTimer = window.setTimeout(() => { renewTimer = null; void renewOwnerSession(); }, delay);
+  }
+
+  function deviceFetch(action, token = null) {
+    return nativeFetch(`${bridgeOrigin}/auth/session/${action}`, {
+      method: "POST", credentials: "include", cache: "no-store", redirect: "error",
+      signal: AbortSignal.timeout(8000), ...(action === "logout" ? {keepalive:true} : {}),
+      ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
+    });
+  }
+
+  function validSession(data) {
+    return data?.ok === true && typeof data.token === "string" && data.token.length > 0 &&
+      data.token.length < 4096 && Number.isSafeInteger(data.expiresAt) && data.expiresAt > Date.now();
+  }
+
+  async function acceptLogin(token, expiresAt) {
+    const epoch = ++authEpoch;
+    const hadRememberedDevice = rememberedDevice;
+    signInButton.disabled = true;
+    cancelRenewal();
+    ownerTokens.clear();
+    setRememberedDevice(false);
+    // Keep an ordinary in-memory sign-in available even when cookies are disabled.
+    let warning = "";
+    if (rememberDevice.checked === true) {
+      try {
+        const response = await deviceFetch("remember", token);
+        if (!response.ok) throw new Error("remember_failed");
+        if (epoch !== authEpoch) return;
+        // Verify that the browser accepted the HttpOnly cookie rather than
+        // claiming persistence when its cookie settings block it.
+        const verification = await deviceFetch("renew");
+        const data = await verification.json().catch(() => ({}));
+        if (!verification.ok || !validSession(data)) throw new Error("remember_unavailable");
+        if (epoch !== authEpoch) return;
+        setRememberedDevice(true);
+        token = data.token;
+        expiresAt = data.expiresAt;
+      } catch {
+        warning = "Signed in, but this browser or the bridge could not remember your device. This session is temporary.";
+      }
+    } else if (hadRememberedDevice) {
+      try { await deviceFetch("logout"); } catch { warning = "Signed in temporarily, but the previous remembered device could not be revoked."; }
+    }
+    if (epoch !== authEpoch) return;
+    setAuthenticated(token, expiresAt);
+    if (warning) setMessage(warning);
+    scheduleRenewal();
+  }
+
+  function renewOwnerSession() {
+    if (!rememberedDevice) return Promise.resolve(false);
+    if (renewal) return renewal;
+    const epoch = authEpoch;
+    const attempt = (async () => {
+      try {
+        const response = await deviceFetch("renew");
+        if (epoch !== authEpoch) return false;
+        if (response.status === 401) {
+          const message = sessionToken ? "Your remembered sign-in expired. Sign in again." : "";
+          clearSession(message, Boolean(message));
+          return false;
+        }
+        const data = await response.json().catch(() => ({}));
+        if (epoch !== authEpoch) return false;
+        if (!response.ok || !validSession(data)) throw new Error("renew_unavailable");
+        if (!sessionToken) setAuthenticated(data.token, data.expiresAt);
+        else {
+          sessionToken = data.token;
+          sessionExpiresAt = data.expiresAt;
+          ownerTokens.add(data.token);
+        }
+        scheduleRenewal();
+        return true;
+      } catch {
+        if (epoch === authEpoch) {
+          if (!sessionToken) {
+            signInButton.disabled = false;
+            setMessage("Restoring your remembered sign-in; the bridge is temporarily unavailable.");
+          }
+          scheduleRenewal(5000);
+        }
+        return false;
+      }
+    })();
+    renewal = attempt;
+    void attempt.finally(() => { if (renewal === attempt) renewal = null; });
+    return attempt;
+  }
+
+  function isCurrentOwnerToken(token) {
+    return Boolean(sessionToken && ownerTokens.has(token));
+  }
+
+  async function ownerFetch(url, options = {}) {
+    const authorization = options.headers?.Authorization;
+    const token = typeof authorization === "string" && authorization.startsWith("Bearer ") ? authorization.slice(7) : null;
+    const path = new URL(String(url)).pathname;
+    if (!token || /^\/api\/(status|cancel)\//.test(path)) return nativeFetch(url, options);
+    if (!isCurrentOwnerToken(token)) throw new Error("owner_session_changed");
+    const epoch = authEpoch;
+    const send = () => {
+      if (epoch !== authEpoch || !sessionToken) throw new Error("owner_session_changed");
+      return nativeFetch(url, {...options, headers: {...options.headers, Authorization: `Bearer ${sessionToken}`}});
+    };
+    if (rememberedDevice && Date.now() >= sessionExpiresAt - 30_000) {
+      await renewOwnerSession();
+      if (epoch !== authEpoch || Date.now() >= sessionExpiresAt) throw new Error("owner_session_temporarily_unavailable");
+    }
+    let response = await send();
+    if (response.status === 401 && rememberedDevice && epoch === authEpoch) {
+      // Only retry a definitive authorization rejection, never an ambiguous
+      // network failure or a request-scoped tracking/cancellation credential.
+      if (!await renewOwnerSession()) throw new Error("owner_session_temporarily_unavailable");
+      response = await send();
+      if (response.status === 401) throw new Error("owner_endpoint_rejected_valid_session");
+    }
+    return response;
+  }
+
   const backendFetch = async (...args) => {
     try {
-      const response = await nativeFetch(...args);
+      const response = await ownerFetch(...args);
       if (!response.ok) {
         const body = await response.clone().json().catch(() => ({}));
         const code = typeof body.error === "string" && /^[A-Za-z0-9_]{1,100}$/.test(body.error) ? body.error : "unspecified_backend_error";
         const requestPath = new URL(String(args[0])).pathname;
-        if (response.status === 401) showBackendError(`Your sign-in session expired or is no longer valid. Sign in again before continuing.\nBackend request: ${requestPath}\nHTTP 401 ${response.statusText}`);
-        else showBackendError(`Error code: ${code}\nBackend request failed: ${requestPath}\nHTTP ${response.status} ${response.statusText}\nCheck the corresponding private Actions run for server logs.`);
+        if (response.status === 401 && !/^\/api\/(status|cancel)\//.test(requestPath)) showBackendError(`Your sign-in session expired or is no longer valid. Sign in again before continuing.\nBackend request: ${requestPath}\nHTTP 401 ${response.statusText}`);
+        else if (response.status !== 401) showBackendError(`Error code: ${code}\nBackend request failed: ${requestPath}\nHTTP ${response.status} ${response.statusText}\nCheck the corresponding private Actions run for server logs.`);
       }
       return response;
     } catch (error) {
@@ -228,7 +376,7 @@
       } catch {
         // A bridge/network failure is distinct from YouTube blocking its lookup.
       }
-      if (captionRequest !== controller || sessionToken !== token) return;
+      if (captionRequest !== controller || !isCurrentOwnerToken(token)) return;
       captionRequest = null;
       captionChecking = false;
       captionAvailability = state;
@@ -257,6 +405,7 @@
 
   function setAuthenticated(token, expiresAt) {
     sessionToken = token;
+    ownerTokens.add(token);
     document.getElementById("library-tab").disabled = false;
     document.getElementById("knowledge-tab").disabled = false;
     sessionExpiresAt = expiresAt;
@@ -288,10 +437,10 @@
     runnerInfoLink.hidden = true;
     try {
       const headers = {Authorization:`Bearer ${token}`};
-      const started = await nativeFetch(`${bridgeOrigin}/api/runner-status`, {method:"POST",headers,cache:"no-store"});
+      const started = await ownerFetch(`${bridgeOrigin}/api/runner-status`, {method:"POST",headers,cache:"no-store"});
       const result = await started.json().catch(() => ({}));
       if (!started.ok || !result.ok) throw new Error(`HTTP ${started.status}: ${result.error || ""} ${result.message || started.statusText}`.trim());
-      if (sessionToken !== token) return;
+      if (!isCurrentOwnerToken(token)) return;
       if (!["online", "busy", "offline"].includes(result.state)) throw new Error("Invalid runner status response");
       const checkedAt = result.checked_at ? new Date(result.checked_at).toLocaleTimeString() : "just now";
       if (result.state === "online") {
@@ -320,8 +469,13 @@
   }
 
   function clearSession(message = "", showAsError = false) {
+    authEpoch++;
+    cancelRenewal();
+    setRememberedDevice(false);
+    ownerTokens.clear();
     sessionToken = null;
     sessionExpiresAt = 0;
+    document.getElementById("recover-tracking").hidden = true;
     resetKnowledge();
     libraryDetailEpoch++;
     document.getElementById("library-video-knowledge").replaceChildren();
@@ -355,7 +509,8 @@
   }
 
   function ensureSession() {
-    if (sessionToken && Date.now() < sessionExpiresAt) return true;
+    if (sessionToken && (rememberedDevice || Date.now() < sessionExpiresAt)) return true;
+    if (rememberedDevice) { void renewOwnerSession(); return false; }
     clearSession("Your sign-in session expired. Sign in again before submitting.", true);
     return false;
   }
@@ -405,14 +560,17 @@
     if (!data || data.type !== "youtubesum-auth") return;
     if (data.ok === true && typeof data.token === "string" && data.token.length < 4096 &&
         Number.isSafeInteger(data.expiresAt) && data.expiresAt > Date.now()) {
-      setAuthenticated(data.token, data.expiresAt);
+      void acceptLogin(data.token, data.expiresAt);
       return;
     }
     clearSession("GitHub sign-in did not complete. Please try again.");
   }
 
   function startSignIn() {
-    if (!bridgeOrigin || busy) return;
+    if (!bridgeOrigin || busy || signInButton.disabled) return;
+    authEpoch++;
+    cancelRenewal();
+    try { window.localStorage.setItem(preferenceStorageKey, rememberDevice.checked === true ? "yes" : "no"); } catch {}
     const signInUrl = new URL("/auth/start", bridgeOrigin);
     authPopup = window.open(signInUrl.href, "youtubesum-github-signin", "popup,width=520,height=680");
     if (!authPopup) {
@@ -514,7 +672,7 @@
     setBadge(state === "complete" ? "COMPLETE" : state === "cancelled" ? "CANCELLED" : "FAILED", isSuccessful ? "ready" : "error");
     addProgress(message, state);
     setMessage(message, isSuccessful ? "success" : "error", isSuccessful ? "" : actionsLink?.href);
-    if (sessionToken && Date.now() < sessionExpiresAt) setRequestControlsDisabled(false);
+    if (sessionToken && (rememberedDevice || Date.now() < sessionExpiresAt)) setRequestControlsDisabled(false);
     else setFormLocked(false);
   }
 
@@ -541,12 +699,21 @@
         progressSpinner.hidden = true;
         cancelButton.hidden = true;
         progressTitle.textContent = "Tracking expired";
-        clearSession("Your sign-in session expired. Sign in again to recover tracking for this request.", true);
+        setRequestControlsDisabled(!sessionToken);
+        updateRetryControls();
         setBadge("TRACKING EXPIRED");
+        document.getElementById("recover-tracking").hidden = !sessionToken;
+        if (sessionToken && trackingRecoveryAttempted !== requestId) {
+          trackingRecoveryAttempted = requestId;
+          pollTimer = window.setTimeout(() => {
+            if (sessionToken && rememberedRequest?.id === requestId && !trackingJob && !busy) void recoverRequest(sessionToken);
+          }, 1000);
+        }
         return;
       }
       const result = await response.json().catch(() => ({}));
       if (!response.ok || result.ok !== true || result.request_id !== requestId) throw new Error("status_unavailable");
+      trackingRecoveryAttempted = null;
       const privateRun = /^https:\/\/github\.com\/leweex95\/youtubesum\/actions\/runs\/\d+$/;
       if (privateRun.test(result.actions_url)) actionsLink.href = result.actions_url;
       for (const event of Array.isArray(result.events) ? result.events : []) {
@@ -638,7 +805,7 @@
     // Remove it from the address bar/history immediately after reading it.
     window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
     if (token && token.length < 4096 && Number.isSafeInteger(expiresAt) && expiresAt > Date.now()) {
-      setAuthenticated(token, expiresAt);
+      void acceptLogin(token, expiresAt);
     } else if (error === "account_not_allowed") {
       setMessage("Sign in with the owner’s GitHub account to submit a request.", "error");
     } else {
@@ -650,6 +817,7 @@
   function startTracking(requestId, result) {
     if (result.request_id !== requestId || typeof result.status_token !== "string" ||
         result.status_token.length > 4096) return false;
+    document.getElementById("recover-tracking").hidden = true;
     activeStatusToken = result.status_token;
     cancelToken = typeof result.cancel_token === "string" && result.cancel_token.length <= 4096
       ? result.cancel_token : null;
@@ -666,6 +834,7 @@
   }
 
   async function recoverRequest(token) {
+    if (!rememberedRequest || busy || trackingJob) return;
     const requestId = rememberedRequest.id;
     busy = true;
     setRequestControlsDisabled(true);
@@ -676,7 +845,7 @@
         redirect: "error",
       });
       const result = await response.json().catch(() => ({}));
-      if (sessionToken !== token || rememberedRequest?.id !== requestId) return;
+      if (!isCurrentOwnerToken(token) || rememberedRequest?.id !== requestId) return;
       if (response.ok && result.ok && startTracking(requestId, result)) return;
       if (response.status === 404) return;
       if (response.status === 401) {
@@ -685,7 +854,7 @@
       }
       dispatchRecovery.hidden = false;
     } catch {
-      if (sessionToken === token) dispatchRecovery.hidden = false;
+      if (isCurrentOwnerToken(token)) dispatchRecovery.hidden = false;
     } finally {
       busy = false;
       setRequestControlsDisabled(trackingJob || !sessionToken);
@@ -816,7 +985,7 @@
         headers: { Authorization: `Bearer ${token}` },
         redirect: "error",
       });
-      if (sessionToken !== token) return;
+      if (!isCurrentOwnerToken(token)) return;
       if (response.status === 401) clearSession("Your sign-in session expired. Sign in again to redeploy the site.", true);
       status.textContent = response.ok
         ? "Publish requested. Check Publish Actions for the result."
@@ -1026,7 +1195,7 @@
       const response = await backendFetch(`${bridgeOrigin}/api/library/video/${encodeURIComponent(videoId)}`, {headers:{Authorization:`Bearer ${sessionToken}`},cache:"no-store"});
       const result = await response.json();
       if (!response.ok || !result.ok) throw new Error(result.error || "library_video_unavailable");
-      if (epoch !== libraryDetailEpoch || token !== sessionToken || !libraryDetail.open) return;
+      if (epoch !== libraryDetailEpoch || !isCurrentOwnerToken(token) || !libraryDetail.open) return;
       const item = result.item;
       title.textContent = item.title;
       const watch = document.getElementById("library-watch-link"); watch.href = item.url;
@@ -1060,7 +1229,7 @@
       renderReproducibility(item.reproducibility || {});
       renderVideoKnowledge(item.knowledge);
     } catch {
-      if (epoch !== libraryDetailEpoch || token !== sessionToken || !libraryDetail.open) return;
+      if (epoch !== libraryDetailEpoch || !isCurrentOwnerToken(token) || !libraryDetail.open) return;
       document.getElementById("library-video-knowledge").textContent = "Could not load saved knowledge.";
       title.textContent = "Could not load this video";
       document.getElementById("library-transcript").textContent = "Reopen the Learning bank and try again.";
@@ -1304,7 +1473,7 @@
     knowledgeEl("refresh-knowledge").disabled=true;
     try {
       const result=await knowledgeRequest({view:"topics",topic:knowledge.query,offset,limit:topicPageSize,refresh:refresh?1:0},token);
-      if(token!==sessionToken||epoch!==knowledge.overviewEpoch)return;
+      if(!isCurrentOwnerToken(token)||epoch!==knowledge.overviewEpoch)return;
       knowledge.topics=result.topics; knowledge.edges=result.edges;
       knowledge.topicOffset=offset; knowledge.nextTopic=result.next_offset;
       const coverage=result.coverage||{};
@@ -1312,10 +1481,10 @@
       renderKnowledgeTopics();
       knowledgeEl("knowledge-feedback").textContent=result.topics.length?"":"No matching topics. Knowledge appears after archives are enriched.";
     } catch(error) {
-      if(token===sessionToken&&epoch===knowledge.overviewEpoch){
+      if(isCurrentOwnerToken(token)&&epoch===knowledge.overviewEpoch){
         knowledgeEl("knowledge-feedback").textContent="Knowledge map could not be loaded ("+error.message+"). Refresh to retry.";
       }
-    } finally {if(token===sessionToken&&epoch===knowledge.overviewEpoch)knowledgeEl("refresh-knowledge").disabled=false;}
+    } finally {if(isCurrentOwnerToken(token)&&epoch===knowledge.overviewEpoch)knowledgeEl("refresh-knowledge").disabled=false;}
   }
   function renderKnowledgeEntries() {
     const container=knowledgeEl("knowledge-entries");
@@ -1349,7 +1518,7 @@
     knowledgeEl("knowledge-more").disabled=true;
     try {
       const result=await knowledgeRequest({topic,exact:1,offset,limit:50,start:knowledgeEl("knowledge-start").value,end:knowledgeEl("knowledge-end").value,date_basis:knowledgeEl("knowledge-date-basis").value},token);
-      if(token!==sessionToken||epoch!==knowledge.detailEpoch)return;
+      if(!isCurrentOwnerToken(token)||epoch!==knowledge.detailEpoch)return;
       const entries=new Map((offset?knowledge.entries:[]).map(e=>[e.id,e]));
       for(const entry of result.items)entries.set(entry.id,entry);
       knowledge.entries=[...entries.values()];
@@ -1358,8 +1527,8 @@
       knowledge.relations=[...edges.values()];
       knowledge.nextEntry=result.next_offset;
       renderKnowledgeEntries();
-    }catch(error){if(token===sessionToken&&epoch===knowledge.detailEpoch)knowledgeEl("knowledge-detail-status").textContent="Could not load entries. Select the topic again to retry.";}
-    finally{if(token===sessionToken&&epoch===knowledge.detailEpoch)knowledgeEl("knowledge-more").disabled=false;}
+    }catch(error){if(isCurrentOwnerToken(token)&&epoch===knowledge.detailEpoch)knowledgeEl("knowledge-detail-status").textContent="Could not load entries. Select the topic again to retry.";}
+    finally{if(isCurrentOwnerToken(token)&&epoch===knowledge.detailEpoch)knowledgeEl("knowledge-more").disabled=false;}
   }
   async function selectKnowledgeTopic(topic) {
     knowledge.selected=topic;knowledge.entries=[];knowledge.relations=[];knowledge.nextEntry=null;
@@ -1410,7 +1579,7 @@
     try{
       const response=await backendFetch(bridgeOrigin+"/api/library/briefing/"+id,{headers:{Authorization:"Bearer "+token},cache:"no-store"});
       const result=await response.json();
-      if(token!==sessionToken||epoch!==briefingEpoch)return;
+      if(!isCurrentOwnerToken(token)||epoch!==briefingEpoch)return;
       if(!response.ok||!result.ok)throw Error(result.error||"status unavailable");
       if(result.state==="completed"){
         briefingMessage("Briefing ready. Private ZIP contains the summary, source manifest and MP3 if requested.",result.download_url,"Download briefing");
@@ -1420,8 +1589,8 @@
       }else{
         briefingMessage("Briefing "+result.state+". Check status after the runner has processed it.",result.actions_url);knowledgeEl("briefing-check").hidden=false;
       }
-    }catch(error){if(token===sessionToken&&epoch===briefingEpoch)briefingMessage("Could not verify briefing status: "+error.message);}
-    finally{if(token===sessionToken&&epoch===briefingEpoch){knowledgeEl("briefing-check").disabled=false;knowledgeEl("briefing-submit").disabled=briefingBusy;}}
+    }catch(error){if(isCurrentOwnerToken(token)&&epoch===briefingEpoch)briefingMessage("Could not verify briefing status: "+error.message);}
+    finally{if(isCurrentOwnerToken(token)&&epoch===briefingEpoch){knowledgeEl("briefing-check").disabled=false;knowledgeEl("briefing-submit").disabled=briefingBusy;}}
   }
   knowledgeEl("briefing-check").addEventListener("click",()=>void checkBriefing());
   knowledgeEl("briefing-form").addEventListener("submit",async event=>{
@@ -1437,11 +1606,11 @@
     try{
       const response=await backendFetch(bridgeOrigin+"/api/library/briefing",{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify(body)});
       const result=await response.json();
-      if(token!==sessionToken||epoch!==briefingEpoch)return;
+      if(!isCurrentOwnerToken(token)||epoch!==briefingEpoch)return;
       if(!response.ok||!result.ok||!(/^[a-f0-9]{32}$/).test(result.request_id))throw Error(result.error||"dispatch unconfirmed");
       briefingId=result.request_id;knowledgeEl("briefing-check").hidden=false;
       briefingMessage("Briefing queued on Windows runner.",result.actions_url);
-    }catch(error){if(token===sessionToken&&epoch===briefingEpoch){briefingBusy=false;knowledgeEl("briefing-submit").disabled=false;briefingMessage("Briefing submission could not be confirmed: "+error.message+". Check Actions before retrying.");}}
+    }catch(error){if(isCurrentOwnerToken(token)&&epoch===briefingEpoch){briefingBusy=false;knowledgeEl("briefing-submit").disabled=false;briefingMessage("Briefing submission could not be confirmed: "+error.message+". Check Actions before retrying.");}}
   });
   document.querySelector(".dashboard-tabs")?.addEventListener("keydown",event=>{
     if(!["ArrowLeft","ArrowRight","Home","End"].includes(event.key))return;
@@ -1615,7 +1784,7 @@
     if (promptLoadPromise) return promptLoadPromise;
     if (!sessionToken || !bridgeOrigin) throw new Error("Prompt settings need an active owner session.");
     promptLoadPromise = (async () => {
-      const requestFetch = quiet ? nativeFetch : backendFetch;
+      const requestFetch = quiet ? ownerFetch : backendFetch;
       const response = await requestFetch(`${bridgeOrigin}/api/prompts`, {headers:{Authorization:`Bearer ${sessionToken}`}, cache:"no-store"});
       const result = await response.json();
       if (!response.ok || !result.ok || !result.prompts || typeof result.prompts !== "object") throw new Error("Prompt lookup failed.");
@@ -1662,8 +1831,22 @@
     } catch { promptFeedback.textContent = "Default was not saved. Your text is preserved; retry when the bridge is available."; }
     finally { validatePrompt(); }
   });
+  document.getElementById("recover-tracking").addEventListener("click", () => {
+    if (ensureSession() && rememberedRequest && !busy && !trackingJob) void recoverRequest(sessionToken);
+  });
   signOutButton.addEventListener("click", () => {
+    const revoke = rememberedDevice;
     clearSession("Signed out. Sign in again to submit another request.");
+    if (revoke) {
+      const epoch = authEpoch;
+      signInButton.disabled = true;
+      void deviceFetch("logout").then(response => {
+        if (!response.ok) throw new Error("revoke_failed");
+      }).catch(() => {
+        if (epoch === authEpoch) setMessage("Signed out locally, but the bridge could not revoke the remembered device. Sign in and sign out again when it is available.", "error");
+      }).finally(() => { if (epoch === authEpoch) signInButton.disabled = false; });
+    }
+    document.getElementById("recover-tracking").hidden = true;
     libraryTab.disabled = true;
     activateDashboardTab(requestTab);
     libraryPanel.hidden = true;
@@ -1677,6 +1860,17 @@
   form.addEventListener("submit", submitRequest);
   cancelButton.addEventListener("click", cancelRequest);
 
+  function initializeOwnerSession() {
+    if (consumeAuthHandoff()) return;
+    let restore = false;
+    try { restore = window.localStorage.getItem(deviceStorageKey) === "yes"; } catch {}
+    if (restore) {
+      signInButton.disabled = true;
+      setRememberedDevice(true);
+      void renewOwnerSession();
+    } else clearSession();
+  }
+
   if (!bridgeOrigin) {
     signInButton.disabled = true;
     input.disabled = true;
@@ -1685,6 +1879,6 @@
     setMessage("Sign-in is available for verification. Submissions are paused until the private processing and email flow passes an end-to-end check.");
   } else {
     signInButton.disabled = false;
-    if (!consumeAuthHandoff()) clearSession();
+    initializeOwnerSession();
   }
 })();
