@@ -13,6 +13,10 @@ const STT_ENGINES = new Set([
   "kaggle-turbo", "kaggle-distil-large-v3",
 ]);
 const MAX_LIBRARY_RECORD_BYTES = 900 * 1024;
+// Incoming API payloads remain capped separately. Repository archives also
+// contain compressed narration, which is not stored in D1.
+const MAX_ARCHIVE_COMPRESSED_BYTES = 8 * 1024 * 1024;
+const MAX_ARCHIVE_EXPANDED_BYTES = 16 * 1024 * 1024;
 const PROMPT_FILES = Object.freeze({
   concise: "prompts/concise.md",
   detailed: "prompts/detailed.md",
@@ -917,6 +921,70 @@ async function markLibraryArchivesSynced(env) {
   ).bind("archives", now).run();
 }
 
+async function readArchiveBytes(response, limit) {
+  const size = Number(response.headers.get("Content-Length") || "0");
+  if (size > limit || !response.body) throw new Error("archive_too_large_or_empty");
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > limit) {
+        await reader.cancel();
+        throw new Error("archive_too_large");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return concatBytes(...chunks);
+}
+
+async function readRepositoryArchive(repo, path, ref, token, expected = {}) {
+  if (Number(expected.size || 0) > MAX_ARCHIVE_COMPRESSED_BYTES) throw new Error("archive_too_large");
+  const url = new URL(`${GITHUB_API}/repos/${repo}/contents/${path}`);
+  url.searchParams.set("ref", ref);
+  // Contents object responses omit inline base64 beyond 1 MiB.
+  const response = await fetch(url, {
+    headers: {...githubHeaders(token), Accept:"application/vnd.github.object+json"},
+    signal: AbortSignal.timeout(12000),
+  });
+  if (!response.ok) throw new Error("archive_content_unavailable");
+  const content = await readJsonLimited(response, 2 * 1024 * 1024);
+  if (expected.sha && content.sha && expected.sha !== content.sha) throw new Error("archive_record_mismatch");
+  const sha = content.sha || expected.sha || null;
+  const size = content.size ?? expected.size;
+  if (size != null && (!Number.isSafeInteger(size) || size <= 0 || size > MAX_ARCHIVE_COMPRESSED_BYTES)) throw new Error("archive_too_large");
+  let compressed;
+  if (content.encoding === "base64" && typeof content.content === "string" && content.content.trim()) {
+    compressed = decodeBase64(content.content.replace(/\s/g, ""));
+  } else {
+    if (!/^[a-f0-9]{40}$/.test(sha || "")) throw new Error("archive_blob_sha_invalid");
+    const blob = await fetch(`${GITHUB_API}/repos/${repo}/git/blobs/${sha}`, {
+      headers: {...githubHeaders(token), Accept:"application/vnd.github.raw+json"},
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!blob.ok) throw new Error("archive_blob_unavailable");
+    compressed = await readArchiveBytes(blob, MAX_ARCHIVE_COMPRESSED_BYTES);
+    // Verify that the raw response is the exact immutable Git object requested.
+    const gitHeader = encoder.encode(`blob ${compressed.byteLength}\0`);
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-1", concatBytes(gitHeader, compressed)));
+    const actualSha = [...digest].map(b => b.toString(16).padStart(2,"0")).join("");
+    if (actualSha !== sha) throw new Error("archive_blob_sha_mismatch");
+  }
+  if (compressed.byteLength > MAX_ARCHIVE_COMPRESSED_BYTES ||
+      (size != null && compressed.byteLength !== size)) throw new Error("archive_size_mismatch");
+  const decompressed = new Response(new Blob([compressed]).stream().pipeThrough(new DecompressionStream("gzip")));
+  const bytes = await readArchiveBytes(decompressed, MAX_ARCHIVE_EXPANDED_BYTES);
+  const record = JSON.parse(new TextDecoder("utf-8", {fatal:true}).decode(bytes));
+  if (!record || typeof record !== "object" || Array.isArray(record)) throw new Error("archive_record_invalid");
+  return {record, sha};
+}
+
 async function importMissingLibraryArchives(request, env) {
   const known = await env.SUMMARY_DB.prepare("SELECT video_id, archive_sha FROM summaries").all();
   const knownRecords = known.results || [];
@@ -948,17 +1016,8 @@ async function importMissingLibraryArchives(request, env) {
   const batch = missing.slice(0, 20);
   for (const file of batch) {
     const videoId = file.name.slice(0, -8);
-    const contentUrl = new URL(`${GITHUB_API}/repos/${repo}/contents/learning-bank/${file.name}`);
-    contentUrl.searchParams.set("ref", env.WORKFLOW_REF);
-    const response = await fetch(contentUrl, { headers: githubHeaders(token), signal: AbortSignal.timeout(12000) });
-    if (!response.ok) throw new Error("archive_content_unavailable");
-    const content = await response.json().catch(() => ({}));
-    if (content.encoding !== "base64" || typeof content.content !== "string") throw new Error("archive_content_invalid");
-    const compressed = decodeBase64(content.content.replace(/\s/g, ""));
-    if (compressed.byteLength > MAX_LIBRARY_RECORD_BYTES) throw new Error("archive_too_large");
-    const decompressed = new Response(new Blob([compressed]).stream().pipeThrough(new DecompressionStream("gzip")));
-    const record = JSON.parse(await decompressed.text());
-    if (record.video_id !== videoId || (file.sha && content.sha && file.sha !== content.sha)) throw new Error("archive_record_mismatch");
+    const {record, sha} = await readRepositoryArchive(repo, `learning-bank/${file.name}`, env.WORKFLOW_REF, token, file);
+    if (record.video_id !== videoId) throw new Error("archive_record_mismatch");
     const saved = await persistLibraryRecord({
       video_id: videoId,
       title: record.title,
@@ -980,7 +1039,7 @@ async function importMissingLibraryArchives(request, env) {
       reproducibility: record.reproducibility && typeof record.reproducibility === "object" ? record.reproducibility : {},
       summarized_at: record.summarized_at || null,
       knowledge: record.knowledge,
-      archive_sha: file.sha || null,
+      archive_sha: sha,
     }, request, env);
     if (!saved.ok) throw new Error("archive_record_invalid");
   }
@@ -1309,18 +1368,9 @@ async function syncLibraryRecord(request, env) {
     });
     if (!commitResponse.ok) throw new Error("archive_commit_unavailable");
     const commit = await commitResponse.json().catch(() => ({}));
-    const changedFiles = Array.isArray(commit.files) ? commit.files.map((file) => file.filename) : [];
-    if (!changedFiles.includes(archivePath)) throw new Error("archive_commit_mismatch");
-
-    const contentUrl = new URL(`${GITHUB_API}/repos/${repo}/contents/${archivePath}`);
-    contentUrl.searchParams.set("ref", videoId.commitSha);
-    const contentResponse = await fetch(contentUrl, { headers: githubHeaders(appToken), signal: AbortSignal.timeout(10000) });
-    if (!contentResponse.ok) throw new Error("archive_content_unavailable");
-    const content = await contentResponse.json().catch(() => ({}));
-    if (content.encoding !== "base64" || typeof content.content !== "string") throw new Error("archive_content_invalid");
-    const compressed = decodeBase64(content.content.replace(/\s/g, ""));
-    const decompressed = new Response(new Blob([compressed]).stream().pipeThrough(new DecompressionStream("gzip")));
-    const record = JSON.parse(await decompressed.text());
+    const archiveFile = Array.isArray(commit.files) && commit.files.find(file => file.filename === archivePath);
+    if (!archiveFile) throw new Error("archive_commit_mismatch");
+    const {record, sha} = await readRepositoryArchive(repo, archivePath, videoId.commitSha, appToken, archiveFile);
     if (record.video_id !== videoId.videoId ||
         (record.request_id && record.request_id !== body.request_id)) throw new Error("archive_record_mismatch");
     const saved = await persistLibraryRecord({
@@ -1344,7 +1394,7 @@ async function syncLibraryRecord(request, env) {
       summarized_at: record.summarized_at || null,
       reproducibility: record.reproducibility && typeof record.reproducibility === "object" ? record.reproducibility : {},
       knowledge: record.knowledge,
-      archive_sha: content.sha || null,
+      archive_sha: sha,
     }, request, env);
     if (!saved.ok) {
       await writeLibrarySyncStatus(run, body.request_id, "library_sync_failed", appToken, env).catch(() => {});
