@@ -1013,6 +1013,14 @@ test("Learning bank imports legacy private GitHub archives before listing D1", a
     assert.equal((await updated.json()).items.length, 0);
     const science = await handleRequest(new Request(knowledgeUrl.replace("history", "science"), {headers:auth}), env);
     assert.equal((await science.json()).items.length, 1);
+    // A changed listing must not overwrite the indexed record with a blob
+    // whose bytes do not match the advertised immutable SHA.
+    const validSha = archiveSha;
+    archiveSha = "f".repeat(40);
+    const badBlob = await handleRequest(new Request("https://bridge.workers.dev/api/library?refresh=1", {headers:auth}), env);
+    assert.equal(badBlob.status, 503);
+    assert.equal((await (await handleRequest(new Request(knowledgeUrl.replace("history", "science"), {headers:auth}), env)).json()).items.length, 1);
+    archiveSha = validSha;
 
     const listingCallsBeforeCacheHit = calls.filter(({url}) => url.includes("/contents/learning-bank?ref=main")).length;
     const cachedResponse = await handleRequest(new Request("https://bridge.workers.dev/api/library", {
