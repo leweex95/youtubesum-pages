@@ -123,7 +123,7 @@ export async function handleRequest(request, env, ctx) {
   const url = new URL(request.url);
 
   if (url.pathname === "/health" && request.method === "GET") {
-    return jsonResponse({ ok: true }, 200, request, env);
+    return jsonResponse({ ok: true, revision: "native-sdpa-v1" }, 200, request, env);
   }
 
   if (url.pathname === "/auth/start" && request.method === "GET") {
@@ -674,7 +674,7 @@ async function dispatchWorkflow(request, env) {
   }
   const tts = body.tts_engine;
   const stt = body.stt_engine;
-  if ((tts !== undefined && !["qwen-kaggle", "qwen-cpu", "edge"].includes(tts)) ||
+  if ((tts !== undefined && !["qwen-kaggle", "qwen-kaggle-batch", "qwen-cpu", "edge"].includes(tts)) ||
       (stt !== undefined && !STT_ENGINES.has(stt))) {
     return jsonResponse({ ok: false, error: "invalid_request" }, 400, request, env);
   }

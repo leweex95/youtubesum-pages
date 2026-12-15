@@ -19,7 +19,7 @@ jobs:
   deploy:
     if: github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feat/learning-bank-knowledge')
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Check out Worker
         uses: actions/checkout@v4
@@ -53,21 +53,36 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
           WRANGLER_SEND_METRICS: 'false'
-        run: npx --yes wrangler@4.169.1 d1 migrations apply youtubesum-library --remote
+        run: npx --yes wrangler@4.173.1 d1 migrations apply youtubesum-library --remote
       - name: Deploy production Worker
         working-directory: worker
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
           WRANGLER_SEND_METRICS: 'false'
-        run: npx --yes wrangler@4.169.1 deploy
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          for attempt in 1 2 3; do
+            if npx --yes wrangler@4.173.1 deploy 2>&1 | tee "$log"; then
+              exit 0
+            fi
+            # Retry only the known transient API response, not permission or build errors.
+            if ! grep -Fq 'code: 10013' "$log" || [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep "$((attempt * 15))"
+          done
+          exit 1
       - name: Verify live Worker
         env:
           WORKER_URL: https://youtubesum-submit.csibi-levente14.workers.dev
           PAGES_ORIGIN: https://leweex95.github.io
         run: |
           curl --fail --silent --show-error --retry 5 --retry-all-errors --max-time 10 "$WORKER_URL/health" |
-            jq -e '.ok == true'
+            jq -e '.ok == true and .revision == "native-sdpa-v1"'
           status=$(curl --fail --silent --show-error --retry 5 --retry-all-errors --max-time 10 \
             -o /dev/null -w '%{http_code}' -X OPTIONS \
             -H "Origin: $PAGES_ORIGIN" \
@@ -94,7 +109,7 @@ jobs:
           sleep 75
           result="$(mktemp)"
           trap 'rm -f "$result"' EXIT
-          npx --yes wrangler@4.169.1 d1 execute youtubesum-library --remote --json --command "
+          npx --yes wrangler@4.173.1 d1 execute youtubesum-library --remote --json --command "
             SELECT archive_sha,
               CASE WHEN length(trim(title))>0 AND length(trim(video_url))>0
                 AND length(trim(COALESCE(channel_name,'')))>0 AND duration_seconds>0
