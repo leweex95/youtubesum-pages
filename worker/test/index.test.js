@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createPrivateKey, webcrypto } from "node:crypto";
+import { createHash, createPrivateKey, randomBytes, webcrypto } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import worker, { canonicalizeYouTubeUrl, captionAvailability, createSessionToken, handleRequest, RequestDispatch } from "../src/index.js";
 
@@ -935,6 +935,7 @@ test("Learning bank imports legacy private GitHub archives before listing D1", a
   archive.knowledge = {schema_version: 1, fingerprint: "a".repeat(64), entries: [{id:"b".repeat(64), video_id:archive.video_id, summary_format:"concise", source_hash:"c".repeat(64), kind:"claim", text:"Archived summary.", topics:["history"], evidence:"Archived summary."}], relations:[]};
   let archiveSha = "a".repeat(40);
   let compressed = gzipSync(JSON.stringify(archive)).toString("base64");
+  let largeBlob = null;
   const originalFetch = globalThis.fetch;
   const calls = [];
   globalThis.fetch = async (input, init = {}) => {
@@ -945,12 +946,18 @@ test("Learning bank imports legacy private GitHub archives before listing D1", a
       return Response.json({ token: "temporary-installation-token" }, { status: 201 });
     }
     if (url.includes("/contents/learning-bank?ref=main")) return Response.json([
-      { type: "file", name: "H-XChPzuhX4.json.gz", sha: archiveSha },
+      { type: "file", name: "H-XChPzuhX4.json.gz", sha: archiveSha, ...(largeBlob ? {size:largeBlob.length} : {}) },
       { type: "file", name: "README.md" },
       { type: "dir", name: "nested.json.gz" },
     ]);
     if (url.includes("/contents/learning-bank/H-XChPzuhX4.json.gz?ref=main")) {
-      return Response.json({ encoding: "base64", content: compressed });
+      assert.equal(init.headers.Accept, "application/vnd.github.object+json");
+      return largeBlob ? Response.json({encoding:"none", content:"", sha:archiveSha, size:largeBlob.length})
+        : Response.json({ encoding: "base64", content: compressed });
+    }
+    if (largeBlob && url.endsWith("/git/blobs/" + archiveSha)) {
+      assert.equal(init.headers.Accept, "application/vnd.github.raw+json");
+      return new Response(largeBlob);
     }
     throw new Error(`Unexpected GitHub request: ${url}`);
   };
@@ -988,15 +995,19 @@ test("Learning bank imports legacy private GitHub archives before listing D1", a
     assert.equal((await before.json()).items.length, 1);
     const denied = await handleRequest(new Request(knowledgeUrl, {headers:{Origin:env.PAGES_ORIGIN}}), env);
     assert.equal(denied.status, 401);
-    archiveSha = "d".repeat(40);
     archive.knowledge.entries[0].topics = ["science"];
-    compressed = gzipSync(JSON.stringify(archive)).toString("base64");
+    archive.audio_opus.concise = randomBytes(1100000).toString("base64");
+    largeBlob = gzipSync(JSON.stringify(archive));
+    assert.ok(largeBlob.length > 1024 * 1024);
+    archiveSha = createHash("sha1").update(`blob ${largeBlob.length}\0`).update(largeBlob).digest("hex");
+    compressed = "";
     const fetchesBeforeRead = calls.length;
     const cachedMap = await handleRequest(new Request(knowledgeUrl + "&refresh=1", {headers:auth}), env);
     assert.equal(cachedMap.status, 200);
     assert.equal((await cachedMap.json()).items.length, 1);
     assert.equal(calls.length, fetchesBeforeRead, "Map refresh must not contact GitHub");
     await worker.scheduled({}, env);
+    assert.ok(calls.some(({url}) => url.endsWith("/git/blobs/" + archiveSha)));
     const updated = await handleRequest(new Request(knowledgeUrl, {headers:auth}), env);
     assert.equal(updated.status, 200);
     assert.equal((await updated.json()).items.length, 0);
