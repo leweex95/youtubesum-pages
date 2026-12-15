@@ -1,0 +1,44 @@
+name: Read-only production library audit
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/audit-library-20261215.yml]
+permissions:
+  contents: read
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Verify live D1 archive revision snapshot
+        working-directory: worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: 'false'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Let the deployed minute-level read-through cron refresh the index.
+          result="$(mktemp)"
+          trap 'rm -f "$result"' EXIT
+          npx --yes wrangler@4.169.1 d1 execute youtubesum-library --remote --json --command "
+            SELECT archive_sha,
+              CASE WHEN length(trim(title))>0 AND length(trim(video_url))>0
+                AND length(trim(COALESCE(channel_name,'')))>0 AND duration_seconds>0
+                AND length(trim(transcript))>0 AND json_valid(summaries_json)
+                AND json_type(summaries_json)='object' AND summaries_json<>'{}' THEN 1 ELSE 0 END AS metadata_ok,
+              CASE WHEN knowledge_json IS NOT NULL AND json_array_length(knowledge_json,'$.entries')>0
+                AND length(json_extract(knowledge_json,'$.fingerprint'))=64 THEN 1 ELSE 0 END AS knowledge_ok,
+              CASE WHEN json_extract(reproducibility_json,'$.delivery.email_status') IN ('sent','already_sent')
+                AND json_array_length(reproducibility_json,'$.delivery.audio_formats')>0 THEN 1 ELSE 0 END AS delivery_ok
+            FROM summaries
+          " > "$result"
+          node verify-library-snapshot.mjs "$result"
