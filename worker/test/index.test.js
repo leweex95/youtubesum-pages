@@ -138,7 +138,7 @@ test("rejects non-YouTube hosts, playlists, malformed IDs, and credential-bearin
 test("health is public but returns no configuration details", async () => {
   const response = await handleRequest(new Request("https://bridge.workers.dev/health"), baseEnv);
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { ok: true });
+  assert.deepEqual(await response.json(), { ok: true, revision: "native-sdpa-v1" });
 });
 
 test("private prompt catalogue and request status require an approved origin and bearer token", async () => {
@@ -676,6 +676,7 @@ for (const status of [200, 204]) {
 }
 
 test("owner dispatch accepts explicit local Qwen CPU without substituting a provider", () => verifyDispatch(204, "qwen-cpu"));
+test("owner dispatch preserves explicit native SDPA batch provider", () => verifyDispatch(204, "qwen-kaggle-batch"));
 
 test("caption probe distinguishes tracks, a playable video without tracks, and unknown", () => {
   const videoId = "jNQXAC9IVRw";

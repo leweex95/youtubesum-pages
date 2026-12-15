@@ -144,5 +144,6 @@ test("archived video details expose extracted knowledge as the third tab", async
 test("dashboard exposes explicit Qwen CPU choice alongside Kaggle", async () => {
   const html = await read("index.html");
   assert.match(html, /<option value="qwen-kaggle">/);
+  assert.match(html, /<option value="qwen-kaggle-batch">Qwen3-TTS · Kaggle native batching/);
   assert.match(html, /<option value="qwen-cpu">Qwen3-TTS · Local CPU/);
 });
