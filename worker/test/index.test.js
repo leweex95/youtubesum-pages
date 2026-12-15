@@ -393,7 +393,7 @@ test("owner dispatch rejects unsupported modes, formats, and prompt overrides", 
   }
 });
 
-async function verifyDispatch(dispatchStatus) {
+async function verifyDispatch(dispatchStatus, ttsEngine = "edge") {
   const generated = await crypto.subtle.generateKey(
     { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: Uint8Array.of(1, 0, 1), hash: "SHA-256" },
     true,
@@ -491,7 +491,7 @@ async function verifyDispatch(dispatchStatus) {
         request_id: "0123456789abcdef0123456789abcdef",
         mode: "chunked",
         output_language: "es",
-        tts_engine: "edge",
+        tts_engine: ttsEngine,
         stt_engine: "kaggle-large-v3-turbo",
         formats: ["concise"],
         prompt_overrides: { concise: "Summary in {output_language}: {transcript}" },
@@ -522,7 +522,7 @@ async function verifyDispatch(dispatchStatus) {
     assert.match(dispatch.inputs.status_token, /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
     assert.equal(dispatch.inputs.summary_mode, "chunked");
     assert.equal(dispatch.inputs.output_language, "es");
-    assert.equal(dispatch.inputs.speech_engines, "edge:kaggle-large-v3-turbo");
+    assert.equal(dispatch.inputs.speech_engines, `${ttsEngine}:kaggle-large-v3-turbo`);
     assert.deepEqual(JSON.parse(dispatch.inputs.existing_keywords), []);
     assert.equal(Object.hasOwn(result, "archive_token"), false);
     assert.equal(Object.hasOwn(dispatch.inputs, "archive_token"), false);
@@ -674,6 +674,8 @@ async function verifyDispatch(dispatchStatus) {
 for (const status of [200, 204]) {
   test(`owner dispatch accepts GitHub HTTP ${status} with a narrowly scoped installation token`, () => verifyDispatch(status));
 }
+
+test("owner dispatch accepts explicit local Qwen CPU without substituting a provider", () => verifyDispatch(204, "qwen-cpu"));
 
 test("caption probe distinguishes tracks, a playable video without tracks, and unknown", () => {
   const videoId = "jNQXAC9IVRw";
