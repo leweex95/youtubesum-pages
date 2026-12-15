@@ -674,7 +674,7 @@ async function dispatchWorkflow(request, env) {
   }
   const tts = body.tts_engine;
   const stt = body.stt_engine;
-  if ((tts !== undefined && !["qwen-kaggle", "edge"].includes(tts)) ||
+  if ((tts !== undefined && !["qwen-kaggle", "qwen-cpu", "edge"].includes(tts)) ||
       (stt !== undefined && !STT_ENGINES.has(stt))) {
     return jsonResponse({ ok: false, error: "invalid_request" }, 400, request, env);
   }
